@@ -81,10 +81,5 @@ object ShizukuSetup {
      */
     fun removeTemporarily(userId: Int, pkg: String) = exec("pm", "disable-user", "--user", "$userId", pkg)
 
-    /** Re-enables [pkg]. Falls back to install-existing for apps removed by NightLock 2.5 (pm uninstall -k). */
-    fun restore(userId: Int, pkg: String): Pair<Int, String> {
-        val r = exec("pm", "enable", "--user", "$userId", pkg)
-        if (r.first == 0 && !r.second.contains("Exception", true)) return r
-        return exec("cmd", "package", "install-existing", "--user", "$userId", pkg)
-    }
+    fun restore(userId: Int, pkg: String) = exec("pm", "enable", "--user", "$userId", pkg)
 }
