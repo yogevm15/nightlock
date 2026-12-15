@@ -57,7 +57,8 @@ class GuardService : AccessibilityService() {
     private fun onWindow(pkg: String, cls: String?) {
         if (pkg == SYSTEM_UI) {
             // The notification shade / quick settings: close it during a lock.
-            if (Enforcer.isLocked(this)) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            if (Enforcer.isLocked(this) && !Store(this).settings.blockMode)
+                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
             return
         }
         if (isKeyboard(pkg) || pkg == "android") return
@@ -65,11 +66,14 @@ class GuardService : AccessibilityService() {
 
         val locked = Enforcer.isLocked(this)
         if (locked) {
-            if (!allowedDuringLock(pkg)) toLockScreen()
-            return
+            if (!allowedDuringLock(pkg)) { toLockScreen(); return }
+            // Allow list: everything else (Settings included) is already blocked.
+            if (!Store(this).settings.blockMode) return
         }
         if (Store(this).configured && Protection.standard(this).complete && Protection.autoTimeOff(this) &&
-            pkg != packageName && !isSettings(pkg) && pkg !in Policy.allowedPackages(this, Store(this).settings)
+            pkg != packageName && !isSettings(pkg) && !Store(this).settings.let { s ->
+                if (s.blockMode) pkg !in Policy.blockedPackages(this, s) else pkg in Policy.allowedPackages(this, s)
+            }
         ) {
             kick(Intent(this, MainActivity::class.java), "Turn automatic date & time back on to use your phone")
             return
@@ -77,8 +81,11 @@ class GuardService : AccessibilityService() {
         if (isSettings(pkg) && Protection.guarding(this)) checkSettingsPage(pkg)
     }
 
-    fun allowedDuringLock(pkg: String) =
-        pkg == packageName || pkg in Policy.allowedPackages(this, Store(this).settings)
+    fun allowedDuringLock(pkg: String): Boolean {
+        if (pkg == packageName) return true
+        val s = Store(this).settings
+        return if (s.blockMode) pkg !in Policy.blockedPackages(this, s) else pkg in Policy.allowedPackages(this, s)
+    }
 
     fun toLockScreen() = kick(Intent(this, LockActivity::class.java), null)
 

@@ -61,6 +61,24 @@ class StandardModeTest {
         assertNull(nextActivity())
     }
 
+    @Test fun blockMode_duringLock_onlyBlockedAppsAreSentAway() {
+        Store(app).settings = Store(app).settings.copy(blockMode = true, blockedApps = setOf("com.example.game"))
+        Store(app).lockedUntil = System.currentTimeMillis() + 3_600_000
+        window("com.example.browser")
+        assertNull("non-blocked apps keep working", nextActivity())
+        window("com.example.game")
+        assertEquals(LockActivity::class.java.name, nextActivity())
+    }
+
+    @Test fun blockMode_lockStart_doesNotYankYouFromAnAllowedApp() {
+        Store(app).settings = Store(app).settings.copy(blockMode = true, blockedApps = setOf("com.example.game"))
+        window("com.example.browser")
+        Store(app).lockedUntil = System.currentTimeMillis() + 3_600_000
+        GuardService.instance = guard
+        Enforcer.tick(app)
+        assertNull(nextActivity())
+    }
+
     @Test fun notLocked_appsAreLeftAlone() {
         window("com.example.game")
         assertNull(nextActivity())

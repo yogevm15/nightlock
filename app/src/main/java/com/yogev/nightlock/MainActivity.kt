@@ -247,6 +247,7 @@ internal fun MainScreen() {
             com.yogev.nightlock.ui.AppsCard(
                 draft = draft, active = s.active, pending = s.pending, pendingAt = s.pendingAt,
                 cooldownApplies = s.configured && s.active.cooldownHours > 0,
+                unsuspendable = if (s.owner) store.unsuspendable else emptySet(),
             ) { draft = it }
             RulesCard(draft) { draft = it }
             if (s.protected && s.configured) RemoveCard(s, store, reload = ::reload, toast = { toast(it) })
@@ -289,7 +290,7 @@ private fun StatusCard(s: Snap) {
             cs.tertiaryContainer, cs.onTertiaryContainer)
         else -> {
             val next = Schedule.nextAt(s.now, a.startMin)
-            St(null, true, "Locks tonight at ${Fmt.minute(ctx, a.startMin)}",
+            St(null, true, (if (a.blockMode) "Blocks apps tonight at " else "Locks tonight at ") + Fmt.minute(ctx, a.startMin),
                 "If you're home · in ${Fmt.duration(next - s.now)} · unlocks at ${Fmt.minute(ctx, a.endMin)}",
                 cs.primaryContainer, cs.onPrimaryContainer)
         }

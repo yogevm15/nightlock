@@ -17,6 +17,10 @@ data class Settings(
     val unlockOnLeave: Boolean = true,
     /** Apps usable during a lock. [DIALER] = whatever the phone's default phone app is. */
     val allowedApps: Set<String> = setOf(DIALER),
+    /** false = "allow only [allowedApps]"; true = "block only [blockedApps]". */
+    val blockMode: Boolean = false,
+    /** Apps blocked during a lock in block mode. */
+    val blockedApps: Set<String> = emptySet(),
 ) {
     val hasHome get() = !homeLat.isNaN() && !homeLon.isNaN()
 
@@ -26,10 +30,14 @@ data class Settings(
         .put("radiusM", radiusM).put("cooldownHours", cooldownHours)
         .put("unlockOnLeave", unlockOnLeave)
         .put("allowedApps", org.json.JSONArray(allowedApps.sorted()))
+        .put("blockMode", blockMode)
+        .put("blockedApps", org.json.JSONArray(blockedApps.sorted()))
         .toString()
 
     companion object {
         const val DIALER = "@dialer"
+
+        private fun strings(a: org.json.JSONArray) = (0 until a.length()).map { a.getString(it) }.toSet()
 
         fun fromJson(s: String): Settings {
             val o = JSONObject(s)
@@ -38,8 +46,9 @@ data class Settings(
                 o.optDouble("homeLat", Double.NaN), o.optDouble("homeLon", Double.NaN),
                 o.getInt("radiusM"), o.getInt("cooldownHours"),
                 o.optBoolean("unlockOnLeave", true),
-                o.optJSONArray("allowedApps")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
-                    ?: setOf(DIALER),
+                o.optJSONArray("allowedApps")?.let(::strings) ?: setOf(DIALER),
+                o.optBoolean("blockMode", false),
+                o.optJSONArray("blockedApps")?.let(::strings) ?: emptySet(),
             )
         }
     }
@@ -76,6 +85,16 @@ class Store(context: Context) {
         set(v) = prefs.edit().putLong("lockedUntil", v).commit().let { }
 
     /** Epoch ms when a requested deactivation becomes allowed (0 = not requested). */
+    /** Packages NightLock suspended (Maximum + block mode), so it can always un-suspend exactly those. */
+    var suspended: Set<String>
+        get() = prefs.getStringSet("suspended", emptySet())!!.toSet()
+        set(v) = prefs.edit().putStringSet("suspended", v).commit().let { }
+
+    /** Packages Android refused to suspend (e.g. the default launcher). */
+    var unsuspendable: Set<String>
+        get() = prefs.getStringSet("unsuspendable", emptySet())!!.toSet()
+        set(v) = prefs.edit().putStringSet("unsuspendable", v).apply()
+
     var deactivateAt: Long
         get() = prefs.getLong("deactivateAt", 0)
         set(v) = prefs.edit().putLong("deactivateAt", v).apply()
@@ -99,8 +118,12 @@ class Store(context: Context) {
  * Making things stricter (removing an excluded app) is never delayed; everything else is.
  */
 object Changes {
-    fun immediatePart(active: Settings, draft: Settings): Settings =
-        active.copy(allowedApps = active.allowedApps intersect draft.allowedApps)
+    fun immediatePart(active: Settings, draft: Settings): Settings = active.copy(
+        // Allow list: removing an app is stricter.
+        allowedApps = active.allowedApps intersect draft.allowedApps,
+        // Block list: adding an app is stricter.
+        blockedApps = active.blockedApps union draft.blockedApps,
+    )
 
     fun needsCooldown(active: Settings, draft: Settings) = draft != immediatePart(active, draft)
 }

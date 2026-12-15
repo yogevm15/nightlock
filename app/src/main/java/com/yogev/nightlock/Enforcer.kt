@@ -75,6 +75,8 @@ object Enforcer {
         if (st.lockedUntil > now) {
             if (Policy.isOwner(ctx)) {
                 Policy.engageLock(ctx)
+                // Block mode: suspended apps do the work; nothing to pin.
+                if (s.blockMode) { scheduleNext(ctx, st, now); return }
                 // Already pinned (lock screen or an emergency call in the dialer) -> don't yank the user around.
                 val am = ctx.getSystemService(ActivityManager::class.java)
                 if (am?.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
@@ -84,10 +86,13 @@ object Enforcer {
                 // Standard mode: the accessibility guard knows what's in front; leave excluded apps alone.
                 val guard = GuardService.instance
                 val fg = GuardService.foreground
-                if (guard == null) {
+                if (guard == null && s.blockMode) {
+                    // Nothing to do until the guard is back; it blocks apps as they open.
+                } else if (guard == null) {
                     try { ctx.startActivity(Intent(ctx, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     catch (_: Exception) {}
-                } else if (fg == null || !guard.allowedDuringLock(fg)) guard.toLockScreen()
+                } else if (fg == null && !s.blockMode) guard.toLockScreen()
+                else if (fg != null && !guard.allowedDuringLock(fg)) guard.toLockScreen()
             }
         } else {
             if (st.lockedUntil != 0L) { st.lockedUntil = 0; Policy.releaseLock(ctx) }

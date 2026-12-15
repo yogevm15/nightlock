@@ -45,10 +45,16 @@ To switch modes, use **Remove NightLock** (it waits for the cool-down), then set
   Mock (fake GPS) locations are ignored.
 - During a lock, USB debugging and file transfer are disabled too.
 
+## Allow list or block list
+Choose what happens to apps during the lock:
+- **Allow only these** (default: just the phone app). Everything else is locked behind the lock screen.
+- **Block these**. Only the listed apps are blocked; the rest of the phone works normally. In Maximum mode, Android
+  suspends the blocked apps ("app paused"); in Standard mode, opening one shows a "blocked for the night" screen.
+
 ## Anti-cheat: cool-down
 After the first save, changes (times, home, radius, adding an excluded app, the cool-down itself) only take effect
-after the cool-down (default 24 h, adjustable from Off up to 7 days). Changes that make things **stricter**, like removing
-an excluded app, apply immediately. You can't move the bedtime to 4 AM five minutes before bed.
+after the cool-down (default 24 h, adjustable from Off up to 7 days). Changes that make things **stricter** apply immediately:
+removing an allowed app, or adding a blocked app. Switching between allow list and block list always waits. You can't move the bedtime to 4 AM five minutes before bed.
 Removing the app works the same way: request it, wait out the cool-down, then press "Remove NightLock now".
 That last step only works outside a lock.
 

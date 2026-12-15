@@ -69,7 +69,20 @@ object Policy {
         val dpm = dpm(ctx); val a = admin(ctx)
         LOCK_ONLY.forEach { r -> safe(r) { dpm.addUserRestriction(a, r) } }
 
-        // Our app + the excluded apps the user chose.
+        val st = Store(ctx); val s = st.settings
+        if (s.blockMode) {
+            // Block list: the phone stays normal; Android suspends just the blocked apps ("app paused").
+            undoKiosk(ctx)
+            val want = blockedPackages(ctx, s)
+            safe("suspend") {
+                val failed = dpm.setPackagesSuspended(a, want.toTypedArray(), true).toSet()
+                st.suspended = st.suspended + (want - failed)
+                st.unsuspendable = failed
+            }
+            return
+        }
+        // Allow list: our app + the excluded apps the user chose, pinned with lock-task mode.
+        unsuspendAll(ctx)
         val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings)
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, pkgs.distinct().toTypedArray()) }
         // HOME goes back to the lock screen (it is the launcher during a lock). No recents,
@@ -96,9 +109,29 @@ object Policy {
         s.allowedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
             .filter { it != ctx.packageName }.distinct()
 
+    fun blockedPackages(ctx: Context, s: Settings): List<String> =
+        s.blockedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
+            .filter { it != ctx.packageName }.distinct()
+
+    private fun unsuspendAll(ctx: Context) {
+        val st = Store(ctx)
+        val pkgs = st.suspended
+        if (pkgs.isEmpty()) return
+        safe("unsuspend") { dpm(ctx).setPackagesSuspended(admin(ctx), pkgs.toTypedArray(), false) }
+        st.suspended = emptySet()
+    }
+
+    private fun undoKiosk(ctx: Context) {
+        val dpm = dpm(ctx); val a = admin(ctx)
+        safe("statusBar") { dpm.setStatusBarDisabled(a, false) }
+        safe("home") { dpm.clearPackagePersistentPreferredActivities(a, ctx.packageName) }
+        safe("lockTaskPackages") { dpm.setLockTaskPackages(a, arrayOf(ctx.packageName)) }
+    }
+
     fun releaseLock(ctx: Context) {
         if (!isOwner(ctx)) return
         val dpm = dpm(ctx); val a = admin(ctx)
+        unsuspendAll(ctx)
         LOCK_ONLY.forEach { r -> safe(r) { dpm.clearUserRestriction(a, r) } }
         safe("statusBar") { dpm.setStatusBarDisabled(a, false) }
         safe("home") { dpm.clearPackagePersistentPreferredActivities(a, ctx.packageName) }

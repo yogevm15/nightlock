@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -54,10 +55,12 @@ class LockActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             NightLockTheme(dark = true) {
-                BackHandler { /* no escape */ }
+                // Allow list: no escape. Block list: back just goes to the home screen.
+                BackHandler { if (Store(this).settings.blockMode) goHome() }
                 LockScreen(
                     onEmergency = { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))) },
                     onUnlocked = ::release,
+                    onHome = ::goHome,
                 )
             }
         }
@@ -67,7 +70,12 @@ class LockActivity : ComponentActivity() {
         super.onResume()
         if (!Enforcer.isLocked(this)) { release(); return }
         // Lock-task (pinning) only in Maximum mode; without device owner it would show a "pin this app?" prompt.
-        if (Policy.isOwner(this)) try { startLockTask() } catch (_: Exception) {}
+        if (Policy.isOwner(this) && !Store(this).settings.blockMode) try { startLockTask() } catch (_: Exception) {}
+    }
+
+    private fun goHome() {
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finish()
     }
 
     private fun release() {
@@ -78,7 +86,7 @@ class LockActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit) {
+internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit, onHome: () -> Unit = {}) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val store = remember { Store(ctx) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -114,7 +122,20 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit) {
                 MaterialTheme.typography.headlineSmall,
                 Color.White,
             )
-            Text("Time to sleep", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            val blockMode = store.settings.blockMode
+            Text(if (blockMode) "Blocked for the night" else "Time to sleep",
+                style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            if (blockMode) {
+                val fg = GuardService.foreground
+                val name = remember(fg) {
+                    fg?.takeIf { it != ctx.packageName }?.let { com.yogev.nightlock.ui.Apps.label(ctx, it) }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    (name?.let { "$it is" } ?: "This app is") + " blocked during your night lock.",
+                    style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.7f),
+                )
+            }
             Spacer(Modifier.height(40.dp))
             LinearProgressIndicator(
                 progress = { progress },
@@ -128,7 +149,9 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit) {
                 style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.7f),
             )
         }
-        val apps = remember { Policy.allowedPackages(ctx, store.settings) }
+        // Block list: everything else works, so offer the way out instead of an app grid.
+        val blockMode = store.settings.blockMode
+        val apps = remember { if (blockMode) emptyList() else Policy.allowedPackages(ctx, store.settings) }
         val dialer = remember { Policy.dialerPackage(ctx) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (apps.isNotEmpty()) {
@@ -157,7 +180,13 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit) {
                 }
                 Spacer(Modifier.height(24.dp))
             }
-            if (dialer != null && dialer in apps) {
+            if (blockMode) {
+                androidx.compose.material3.Button(onClick = onHome) {
+                    Icon(Icons.Filled.Home, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Go to home screen")
+                }
+            } else if (dialer != null && dialer in apps) {
                 OutlinedButton(onClick = onEmergency) {
                     Icon(Icons.Filled.Call, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

@@ -96,6 +96,20 @@ class ScreenshotTest {
         save("5_excluded_apps")
     }
 
+    @Test fun apps_card_block_mode() {
+        configure(); withApps()
+        val active = Store(ctx).settings.copy(blockMode = true, blockedApps = setOf("com.example.music"))
+        val draft = active.copy(blockedApps = setOf("com.example.maps"))
+        rule.setContent {
+            NightLockTheme(dark = false) {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(16.dp)) {
+                    com.yogev.nightlock.ui.AppsCard(draft, active, null, 0L, true) {}
+                }
+            }
+        }
+        save("6_blocked_apps")
+    }
+
     @Test fun lock_screen() {
         configure(); withApps()
         Store(ctx).lockedUntil = System.currentTimeMillis() + 5 * 3_600_000L
