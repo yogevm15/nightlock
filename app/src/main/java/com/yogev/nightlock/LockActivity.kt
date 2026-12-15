@@ -1,69 +1,70 @@
 package com.yogev.nightlock
 
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.Gravity
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
-import java.text.DateFormat
-import java.util.Date
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yogev.nightlock.ui.Fmt
+import com.yogev.nightlock.ui.NightLockTheme
+import kotlinx.coroutines.delay
 
 /** The full-screen "go to sleep" screen, pinned with lock-task mode. */
-class LockActivity : Activity() {
-    private val handler = Handler(Looper.getMainLooper())
-    private lateinit var clock: TextView
-    private lateinit var until: TextView
-
-    private val refresh = object : Runnable {
-        override fun run() {
-            if (!Enforcer.isLocked(this@LockActivity)) { release(); return }
-            clock.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-            until.text = "Locked until " +
-                DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(Store(this@LockActivity).lockedUntil))
-            handler.postDelayed(this, 10_000)
-        }
-    }
+class LockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         if (!Enforcer.isLocked(this)) { finish(); return }
-
-        clock = TextView(this).apply { textSize = 64f; setTextColor(Color.WHITE); gravity = Gravity.CENTER }
-        until = TextView(this).apply { textSize = 20f; setTextColor(Color.LTGRAY); gravity = Gravity.CENTER }
-        val msg = TextView(this).apply {
-            text = "Go to sleep 🌙"; textSize = 28f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            setPadding(0, 48, 0, 48)
+        enableEdgeToEdge()
+        setContent {
+            NightLockTheme(dark = true) {
+                BackHandler { /* no escape */ }
+                LockScreen(
+                    onEmergency = { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))) },
+                    onUnlocked = ::release,
+                )
+            }
         }
-        val emergency = Button(this).apply {
-            text = "Emergency call"
-            setOnClickListener { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))) }
-        }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
-            addView(clock); addView(until); addView(msg); addView(emergency)
-        })
     }
 
     override fun onResume() {
         super.onResume()
         if (!Enforcer.isLocked(this)) { release(); return }
         try { startLockTask() } catch (_: Exception) {}
-        handler.post(refresh)
-    }
-
-    override fun onPause() {
-        handler.removeCallbacks(refresh)
-        super.onPause()
     }
 
     private fun release() {
@@ -71,7 +72,66 @@ class LockActivity : Activity() {
         Policy.releaseLock(this)
         finish()
     }
+}
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { /* no escape */ }
+@Composable
+internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val store = remember { Store(ctx) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            if (!Enforcer.isLocked(ctx, now)) { onUnlocked(); break }
+            delay(5_000)
+        }
+    }
+    val until = store.lockedUntil
+    val start = Schedule.nextAt(until - 24 * 3_600_000L, store.settings.startMin).let {
+        // Most recent window start before `until`.
+        if (it >= until) it - 24 * 3_600_000L else it
+    }
+    val progress = ((now - start).toFloat() / (until - start).coerceAtLeast(1)).coerceIn(0f, 1f)
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(32.dp),
+    ) {
+        Column(
+            Modifier.align(Alignment.Center).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_bedtime), null,
+                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+            com.yogev.nightlock.ui.BigTime(
+                Fmt.split(ctx, now),
+                MaterialTheme.typography.displayLarge.copy(fontSize = 88.sp, lineHeight = 96.sp, fontWeight = FontWeight.Thin),
+                MaterialTheme.typography.headlineSmall,
+                Color.White,
+            )
+            Text("Time to sleep", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            Spacer(Modifier.height(40.dp))
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.width(240.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Unlocks at ${Fmt.time(ctx, until)} · in ${Fmt.duration(until - now)}",
+                style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.7f),
+            )
+        }
+        OutlinedButton(
+            onClick = onEmergency,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Icon(Icons.Filled.Call, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Emergency call")
+        }
+    }
 }

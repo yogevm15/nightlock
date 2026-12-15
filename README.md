@@ -6,6 +6,14 @@ the time, reboot into safe mode, factory reset or uninstall the app.
 
 The only thing that still works is the **phone app**, so you can make emergency calls and answer incoming calls.
 
+## Screenshots
+| First run | Configured | Locked |
+|---|---|---|
+| <img src="docs/1_first_run_light.png" width="250"> | <img src="docs/2_configured_dark.png" width="250"> | <img src="docs/3_lock_screen.png" width="250"> |
+
+The UI is Jetpack Compose with Material 3 and Material You colors taken from your wallpaper.
+Screenshots are rendered on the JVM with Robolectric (`./gradlew testDebugUnitTest` writes them to `app/build/screenshots/`).
+
 ## How it works
 - The app is the phone's **Device Owner**, which is what makes it impossible to remove or bypass.
 - A foreground service checks GPS and the clock every 30 s. Alarms re-check it if the service gets killed.
