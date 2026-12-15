@@ -167,7 +167,9 @@ internal fun MainScreen() {
     val dirty = draft != baseline || !s.configured
 
     // Permissions (as device owner they're granted automatically; this covers the pre-setup phase).
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { reload() }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        EnforcerService.start(ctx); reload()
+    }
     LaunchedEffect(Unit) {
         val need = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
             .filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -221,6 +223,7 @@ internal fun MainScreen() {
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            CrashCard()
             StatusCard(s)
             if (!s.owner) SetupCard(onDone = { reload(); toast("Protection is on") })
             if (s.pending != null) PendingCard(s) {
@@ -298,6 +301,34 @@ private fun StatusCard(s: Snap) {
                     Spacer(Modifier.width(6.dp))
                     Text(loc, style = MaterialTheme.typography.labelLarge)
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- crash report
+
+@Composable
+private fun CrashCard() {
+    val ctx = LocalContext.current
+    val file = remember { NightLockApp.crashFile(ctx) }
+    var report by remember { mutableStateOf(if (file.exists()) file.readText() else null) }
+    val text = report ?: return
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text("NightLock crashed last time", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(text.lineSequence().drop(3).firstOrNull { it.isNotBlank() } ?: "",
+                style = MaterialTheme.typography.bodySmall, maxLines = 3)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = {
+                    ctx.startActivity(Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "NightLock crash report")
+                            .putExtra(Intent.EXTRA_TEXT, text), "Share crash report"))
+                }) { Text("Share report") }
+                TextButton(onClick = { file.delete(); report = null }) { Text("Dismiss") }
             }
         }
     }

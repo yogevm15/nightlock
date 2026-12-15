@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
@@ -27,6 +28,7 @@ class EnforcerService : Service(), LocationListener {
         }
     }
     private var listening = false
+    private var started = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -44,14 +46,20 @@ class EnforcerService : Service(), LocationListener {
         try {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } catch (e: Exception) {
-            Log.w("NightLock", "FGS location start failed, falling back", e)
-            startForeground(1, n)
+            // Android 14+ refuses a location service without location permission. Don't crash:
+            // the alarms still re-check, and the service is restarted once permission is granted.
+            Log.w("NightLock", "can't run as location service yet", e)
+            started = false
+            stopSelf()
+            return
         }
+        started = true
         startLocation()
         handler.post(loop)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!started) return START_NOT_STICKY
         if (!listening) startLocation()
         return START_STICKY
     }
@@ -83,7 +91,14 @@ class EnforcerService : Service(), LocationListener {
     }
 
     companion object {
+        fun hasLocationPermission(ctx: Context) =
+            ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
         fun start(ctx: Context) {
+            // As device owner we can grant ourselves the permission before starting.
+            Policy.applyBaseline(ctx)
+            if (!hasLocationPermission(ctx)) { Enforcer.tick(ctx); return }
             try { ctx.startForegroundService(Intent(ctx, EnforcerService::class.java)) }
             catch (e: Exception) { Log.w("NightLock", "service start failed", e); Enforcer.tick(ctx) }
         }

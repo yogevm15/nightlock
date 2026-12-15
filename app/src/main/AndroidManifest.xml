@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
+        android:name=".NightLockApp"
         android:allowBackup="false"
         android:directBootAware="true"
         android:icon="@mipmap/ic_launcher"
