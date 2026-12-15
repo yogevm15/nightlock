@@ -19,8 +19,8 @@ android {
         applicationId = "com.yogev.nightlock"
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.4"
+        versionCode = 12
+        versionName = "2.5"
         // Map native libraries: modern phones only (keeps the APK small).
         ndk { abiFilters += listOf("arm64-v8a") }
     }

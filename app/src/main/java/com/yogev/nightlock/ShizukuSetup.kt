@@ -38,4 +38,40 @@ object ShizukuSetup {
 
     fun setDeviceOwner(ctx: Context): Pair<Int, String> =
         exec("dpm", "set-device-owner", "${ctx.packageName}/.AdminReceiver")
+
+    /** An account Android still sees, on any user (main, dual apps, second space...). */
+    data class FoundAccount(val userId: Int, val userName: String, val name: String, val type: String, val pkg: String?)
+
+    /** Apps whose accounts must be removed in Settings, never by uninstalling the app. */
+    val CORE_PACKAGES = setOf("com.google.android.gms", "android", "com.android.settings", "com.android.phone")
+
+    /** Lists every account on every user, with the app that owns it. Call off the main thread. */
+    fun accounts(): List<FoundAccount> = parseAccounts(exec("dumpsys", "account").second)
+
+    /** Parses `dumpsys account` (format: AccountManagerService.dump / RegisteredServicesCache.dump). */
+    fun parseAccounts(dump: String): List<FoundAccount> {
+        val userRe = Regex("""^\s*User UserInfo\{(\d+):([^:]*):""")
+        val countRe = Regex("""^\s*Accounts: (\d+)\s*$""")
+        val accRe = Regex("""^\s*Account \{name=(.*), type=([^}]*)\}\s*$""")
+        val authRe = Regex("""AuthenticatorDescription \{type=([^}]+)\}, ComponentInfo\{([^/}]+)/""")
+        data class Raw(val user: Int, val userName: String, val name: String, val type: String)
+        val raw = mutableListOf<Raw>()
+        val owners = mutableMapOf<Pair<Int, String>, String>()
+        var user = 0; var userName = ""; var expect = 0
+        for (line in dump.lineSequence()) {
+            userRe.find(line)?.let { user = it.groupValues[1].toInt(); userName = it.groupValues[2]; expect = 0; return@let }
+            countRe.find(line)?.let { expect = it.groupValues[1].toInt(); return@let }
+            if (expect > 0) {
+                accRe.find(line)?.let { raw += Raw(user, userName, it.groupValues[1], it.groupValues[2]); expect-- }
+                continue
+            }
+            authRe.find(line)?.let { owners[user to it.groupValues[1]] = it.groupValues[2] }
+        }
+        return raw.map { FoundAccount(it.user, it.userName, it.name, it.type, owners[it.user to it.type]) }
+    }
+
+    /** Uninstalls [pkg] for one user, keeping its data, which also drops its accounts. Undo with [restore]. */
+    fun removeTemporarily(userId: Int, pkg: String) = exec("pm", "uninstall", "-k", "--user", "$userId", pkg)
+
+    fun restore(userId: Int, pkg: String) = exec("cmd", "package", "install-existing", "--user", "$userId", pkg)
 }

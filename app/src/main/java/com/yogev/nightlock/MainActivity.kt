@@ -510,7 +510,16 @@ private fun MaximumSetup(onDone: () -> Unit) {
     var shizuku by remember { mutableStateOf(ShizukuSetup.state()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var accountsBlocking by remember { mutableStateOf(false) }
     val cmd = "adb shell dpm set-device-owner ${ctx.packageName}/.AdminReceiver"
+
+    fun restoreRemovedApps(store: Store) {
+        val left = store.tempRemoved.filter { e ->
+            val (u, p) = e.split(':', limit = 2)
+            ShizukuSetup.restore(u.toInt(), p).first != 0
+        }.toSet()
+        store.tempRemoved = left
+    }
 
     fun activate() {
         busy = true; error = null
@@ -518,10 +527,18 @@ private fun MaximumSetup(onDone: () -> Unit) {
             val (code, out) = try { ShizukuSetup.setDeviceOwner(ctx) } catch (e: Exception) { -1 to e.toString() }
             scope.launch {
                 busy = false
-                if (Policy.isOwner(ctx)) { Policy.applyBaseline(ctx); EnforcerService.start(ctx); onDone() }
-                else error = (if (out.contains("account", true))
-                    "There's still an account on the phone. Remove all of them (step 1) and try again.\n\n" else "") +
-                    "dpm exit $code: ${out.ifBlank { "no output" }}"
+                if (Policy.isOwner(ctx)) {
+                    Policy.applyBaseline(ctx); EnforcerService.start(ctx)
+                    // Put back any apps removed to clear hidden accounts (their data was kept).
+                    val store = Store(ctx)
+                    if (store.tempRemoved.isNotEmpty()) Thread { restoreRemovedApps(store) }.start()
+                    accountsBlocking = false
+                    onDone()
+                } else {
+                    accountsBlocking = out.contains("account", true)
+                    error = if (accountsBlocking) "Android still sees accounts on this phone. They're listed below."
+                            else "dpm exit $code: ${out.ifBlank { "no output" }}"
+                }
             }
         }.start()
     }
@@ -605,8 +622,111 @@ private fun MaximumSetup(onDone: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
+            if ((accountsBlocking || Store(ctx).tempRemoved.isNotEmpty()) && shizuku == ShizukuSetup.State.READY) {
+                Spacer(Modifier.height(12.dp))
+                HiddenAccounts(onRetry = ::activate)
+            }
         }
         Step(3, "Add your accounts back", "Do this after protection shows as on. A work profile can't be added back in this mode.", content = null)
+    }
+}
+
+/**
+ * Lists every account Android still counts (all users, including hidden ones Settings doesn't show)
+ * and lets you temporarily remove the owning app (data kept) or open account settings.
+ */
+@Composable
+private fun HiddenAccounts(onRetry: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { Store(ctx) }
+    var accounts by remember { mutableStateOf<List<ShizukuSetup.FoundAccount>?>(null) }
+    var removed by remember { mutableStateOf(store.tempRemoved) }
+    var working by remember { mutableStateOf<String?>(null) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+
+    fun scan() {
+        accounts = null; scanError = null
+        Thread {
+            val r = try { ShizukuSetup.accounts() to null } catch (e: Exception) { null to e.toString() }
+            scope.launch { accounts = r.first ?: emptyList(); scanError = r.second }
+        }.start()
+    }
+    LaunchedEffect(Unit) { scan() }
+
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text("Accounts still on this phone", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Includes hidden ones that Settings → Accounts doesn't show, and accounts in other spaces " +
+                    "(Private space, dual apps). Every one of them has to go.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            val list = accounts
+            when {
+                list == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                scanError != null -> Text("Couldn't list accounts: $scanError", color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+                list.isEmpty() -> Text("No accounts left. Tap Activate protection again.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            list.orEmpty().groupBy { it.userId to it.pkg }.forEach { (key, accs) ->
+                val (userId, pkg) = key
+                val label = remember(pkg) { pkg?.let { com.yogev.nightlock.ui.Apps.label(ctx, it) } ?: "Unknown app" }
+                val core = pkg == null || pkg in ShizukuSetup.CORE_PACKAGES
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    leadingContent = { com.yogev.nightlock.ui.AppIcon(pkg) },
+                    supportingContent = {
+                        Text(
+                            accs.joinToString("\n") { it.name } +
+                                (if (userId != 0) "\nIn another space: ${accs.first().userName.ifBlank { "user $userId" }}" else "") +
+                                (if (core) "\nRemove it in Settings → Accounts" +
+                                    (if (userId != 0) " inside that space" else "") else ""),
+                        )
+                    },
+                    trailingContent = {
+                        if (working == "$userId:$pkg") CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else if (core) TextButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_SYNC_SETTINGS)) }) {
+                            Text("Settings")
+                        } else TextButton(onClick = {
+                            working = "$userId:$pkg"
+                            Thread {
+                                val (code, out) = ShizukuSetup.removeTemporarily(userId, pkg)
+                                if (code == 0) store.tempRemoved = store.tempRemoved + "$userId:$pkg"
+                                scope.launch {
+                                    working = null; removed = store.tempRemoved
+                                    if (code != 0) scanError = "Couldn't remove $label: $out"
+                                    scan()
+                                }
+                            }.start()
+                        }) { Text("Remove for now") }
+                    },
+                ) { Text(label) }
+            }
+            if (removed.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Removed for now (data kept): " + removed.joinToString { com.yogev.nightlock.ui.Apps.label(ctx, it.substringAfter(':')) } +
+                        ". They come back automatically once protection is on. Some may ask you to sign in again.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                TextButton(onClick = {
+                    Thread {
+                        store.tempRemoved.forEach { e ->
+                            val (u, p) = e.split(':', limit = 2)
+                            if (ShizukuSetup.restore(u.toInt(), p).first == 0) store.tempRemoved = store.tempRemoved - e
+                        }
+                        scope.launch { removed = store.tempRemoved; scan() }
+                    }.start()
+                }) { Text("Bring them back now") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = ::scan) { Text("Scan again") }
+                if (list != null && list.isEmpty()) Button(onClick = onRetry) { Text("Activate protection") }
+            }
+        }
     }
 }
 

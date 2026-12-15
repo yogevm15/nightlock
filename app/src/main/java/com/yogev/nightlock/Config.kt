@@ -95,6 +95,11 @@ class Store(context: Context) {
         get() = prefs.getStringSet("unsuspendable", emptySet())!!.toSet()
         set(v) = prefs.edit().putStringSet("unsuspendable", v).apply()
 
+    /** "userId:package" of apps removed during setup to clear hidden accounts; restored afterwards. */
+    var tempRemoved: Set<String>
+        get() = prefs.getStringSet("tempRemoved", emptySet())!!.toSet()
+        set(v) = prefs.edit().putStringSet("tempRemoved", v).commit().let { }
+
     var deactivateAt: Long
         get() = prefs.getLong("deactivateAt", 0)
         set(v) = prefs.edit().putLong("deactivateAt", v).apply()
