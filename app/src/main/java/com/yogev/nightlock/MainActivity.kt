@@ -63,6 +63,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -71,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -135,7 +137,6 @@ private fun snap(ctx: android.content.Context): Snap {
     )
 }
 
-private val COOLDOWNS = listOf(0, 12, 24, 48, 72)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -197,7 +198,7 @@ internal fun MainScreen() {
                     ) {
                         val cd = s.active.cooldownHours
                         Text(
-                            if (!s.configured || cd == 0) "Applies right away" else "Applies in $cd h",
+                            if (!s.configured || cd == 0) "Applies right away" else "Applies in ${Fmt.hours(cd)}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -235,7 +236,7 @@ internal fun MainScreen() {
         title = { Text("Schedule this change?") },
         text = {
             Text(
-                "To stop late-night bargaining, changes take effect after the ${s.active.cooldownHours} h cool-down " +
+                "To stop late-night bargaining, changes take effect after the ${Fmt.hours(s.active.cooldownHours)} cool-down " +
                     "(${Fmt.dayTime(ctx, System.currentTimeMillis() + s.active.cooldownHours * 3_600_000L)}). " +
                     "You can cancel it any time before then."
             )
@@ -594,20 +595,86 @@ private fun RulesCard(d: Settings, onChange: (Settings) -> Unit) {
             trailingContent = { Switch(d.unlockOnLeave, onCheckedChange = null) },
         ) { Text("Unlock when I leave home") }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Text("Change cool-down", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-        Text(
-            "How long any later change (or removing the app) takes to apply. Longer means harder to cheat.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(12.dp))
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            COOLDOWNS.forEachIndexed { i, h ->
-                SegmentedButton(
-                    selected = d.cooldownHours == h,
-                    onClick = { onChange(d.copy(cooldownHours = h)) },
-                    shape = SegmentedButtonDefaults.itemShape(i, COOLDOWNS.size),
-                    icon = {},
-                ) { Text(if (h == 0) "Off" else "${h}h") }
+        var picking by remember { mutableStateOf(false) }
+        ListItem(
+            onClick = { picking = true },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            supportingContent = { Text("How long any later change (or removing the app) waits before it applies. Longer means harder to cheat.") },
+            trailingContent = {
+                Text(Fmt.hours(d.cooldownHours), style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary)
+            },
+        ) { Text("Change cool-down") }
+        if (picking) CooldownSheet(d.cooldownHours, onDismiss = { picking = false }) {
+            onChange(d.copy(cooldownHours = it))
+        }
+    }
+}
+
+/** Slider stops: every hour up to 12 h, then coarser steps up to a week. */
+private val COOLDOWN_STOPS = (0..12).toList() + listOf(15, 18, 21, 24, 30, 36, 42, 48, 60, 72, 96, 120, 144, 168)
+private val COOLDOWN_PRESETS = listOf(0, 1, 3, 6, 12, 24, 48, 72, 168)
+private const val COOLDOWN_MAX = 168
+
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun CooldownSheet(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    var h by remember { mutableIntStateOf(current.coerceIn(0, COOLDOWN_MAX)) }
+    fun stopIndex(v: Int) = COOLDOWN_STOPS.indices.minBy { kotlin.math.abs(COOLDOWN_STOPS[it] - v) }
+    val slider = rememberSliderState(stopIndex(h).toFloat(), COOLDOWN_STOPS.size - 2, 0f..(COOLDOWN_STOPS.size - 1).toFloat())
+    fun set(v: Int) {
+        h = v.coerceIn(0, COOLDOWN_MAX)
+        slider.value = stopIndex(h).toFloat()
+    }
+
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberBottomSheetState(
+            androidx.compose.material3.SheetValue.Hidden,
+            setOf(androidx.compose.material3.SheetValue.Hidden, androidx.compose.material3.SheetValue.Expanded),
+        ),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("Change cool-down", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (h == 0) "Changes and removal apply right away. Easy to cheat at bedtime."
+                else "Changes and removal apply ${Fmt.hours(h)} after you make them.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.FilledTonalIconButton(onClick = { set(h - 1) }, enabled = h > 0) {
+                    Text("−", style = MaterialTheme.typography.titleLarge)
+                }
+                Text(
+                    Fmt.hours(h), style = MaterialTheme.typography.displaySmall,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.FilledTonalIconButton(onClick = { set(h + 1) }, enabled = h < COOLDOWN_MAX) {
+                    Text("+", style = MaterialTheme.typography.titleLarge)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Slider(state = slider, onValueChange = {
+                slider.value = it; h = COOLDOWN_STOPS[it.toInt().coerceIn(0, COOLDOWN_STOPS.size - 1)]
+            })
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                COOLDOWN_PRESETS.forEach { v ->
+                    androidx.compose.material3.FilterChip(
+                        selected = h == v, onClick = { set(v) },
+                        label = { Text(Fmt.hours(v)) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Button(onClick = { onPick(h); onDismiss() }) { Text("Done") }
             }
         }
     }
@@ -625,7 +692,7 @@ private fun RemoveCard(s: Snap, store: Store, reload: () -> Unit, toast: (String
             s.deactivateAt == 0L -> {
                 Text(
                     if (cd == 0) "Removes all protection so the app can be uninstalled."
-                    else "Request removal. After the $cd h cool-down you'll be able to remove protection and uninstall.",
+                    else "Request removal. After the ${Fmt.hours(cd)} cool-down you'll be able to remove protection and uninstall.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))

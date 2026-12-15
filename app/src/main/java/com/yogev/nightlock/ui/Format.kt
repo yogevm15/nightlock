@@ -38,6 +38,14 @@ object Fmt {
         }
     }
 
+    /** 0 → "Off", 3 → "3 h", 24 → "1 day", 36 → "1 day 12 h", 168 → "7 days". */
+    fun hours(h: Int): String {
+        if (h <= 0) return "Off"
+        val d = h / 24; val r = h % 24
+        val days = if (d == 1) "1 day" else "$d days"
+        return when { d == 0 -> "$h h"; r == 0 -> days; else -> "$days $r h" }
+    }
+
     fun nightLength(start: Int, end: Int): String {
         val mins = ((end - start) + 24 * 60) % (24 * 60)
         return duration(mins * 60_000L)
