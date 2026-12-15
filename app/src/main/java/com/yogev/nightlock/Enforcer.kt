@@ -25,13 +25,26 @@ object Enforcer {
         return d[0] <= s.radiusM
     }
 
+    /**
+     * Clearly away from home: a fresh fix that is outside the radius by more than its
+     * own error margin (min 50 m), so GPS drift indoors doesn't end the lock by accident.
+     */
+    fun clearlyAway(store: Store, s: Settings, now: Long): Boolean {
+        if (!s.hasHome) return false
+        if (now - store.lastFixTime > 2 * 60 * 1000L) return false
+        val d = FloatArray(1)
+        Location.distanceBetween(store.lastFixLat, store.lastFixLon, s.homeLat, s.homeLon, d)
+        return d[0] > s.radiusM + maxOf(store.lastFixAccuracy, 50f)
+    }
+
     fun onLocation(ctx: Context, loc: Location) {
         val mock = if (android.os.Build.VERSION.SDK_INT >= 31) loc.isMock else @Suppress("DEPRECATION") loc.isFromMockProvider
         if (mock) { Log.w(TAG, "ignoring mock location"); return }
         // Ignore very imprecise fixes (e.g. 2 km cell-tower guesses).
         if (loc.hasAccuracy() && loc.accuracy > 500) return
         val st = Store(ctx)
-        st.lastFixLat = loc.latitude; st.lastFixLon = loc.longitude; st.lastFixTime = System.currentTimeMillis()
+        st.lastFixLat = loc.latitude; st.lastFixLon = loc.longitude; st.lastFixAccuracy = if (loc.hasAccuracy()) loc.accuracy else 0f
+        st.lastFixTime = System.currentTimeMillis()
         tick(ctx)
     }
 
@@ -50,6 +63,11 @@ object Enforcer {
         if (st.configured && st.lockedUntil <= now && Schedule.inWindow(now, s) && atHome(st, s, now)) {
             st.lockedUntil = Schedule.nextAt(now, s.endMin)
             Log.i(TAG, "LOCKING until ${st.lockedUntil}")
+        }
+
+        if (st.lockedUntil > now && s.unlockOnLeave && clearlyAway(st, s, now)) {
+            Log.i(TAG, "left home -> ending lock early")
+            st.lockedUntil = 1 // non-zero so the release branch below runs
         }
 
         if (st.lockedUntil > now) {

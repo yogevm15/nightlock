@@ -13,6 +13,8 @@ data class Settings(
     val homeLon: Double = Double.NaN,
     val radiusM: Int = 150,
     val cooldownHours: Int = 24,
+    /** End the lock early as soon as GPS shows you've left home. */
+    val unlockOnLeave: Boolean = true,
 ) {
     val hasHome get() = !homeLat.isNaN() && !homeLon.isNaN()
 
@@ -20,6 +22,7 @@ data class Settings(
         .put("startMin", startMin).put("endMin", endMin)
         .put("homeLat", homeLat).put("homeLon", homeLon)
         .put("radiusM", radiusM).put("cooldownHours", cooldownHours)
+        .put("unlockOnLeave", unlockOnLeave)
         .toString()
 
     companion object {
@@ -29,6 +32,7 @@ data class Settings(
                 o.getInt("startMin"), o.getInt("endMin"),
                 o.optDouble("homeLat", Double.NaN), o.optDouble("homeLon", Double.NaN),
                 o.getInt("radiusM"), o.getInt("cooldownHours"),
+                o.optBoolean("unlockOnLeave", true),
             )
         }
     }
@@ -75,6 +79,9 @@ class Store(context: Context) {
     var lastFixLon: Double
         get() = java.lang.Double.longBitsToDouble(prefs.getLong("fixLon", java.lang.Double.doubleToLongBits(Double.NaN)))
         set(v) = prefs.edit().putLong("fixLon", java.lang.Double.doubleToLongBits(v)).apply()
+    var lastFixAccuracy: Float
+        get() = prefs.getFloat("fixAcc", 0f)
+        set(v) = prefs.edit().putFloat("fixAcc", v).apply()
     var lastFixTime: Long
         get() = prefs.getLong("fixTime", 0)
         set(v) = prefs.edit().putLong("fixTime", v).apply()

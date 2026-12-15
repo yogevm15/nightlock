@@ -14,6 +14,7 @@ import android.os.Looper
 import android.text.InputType
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -32,6 +33,11 @@ class MainActivity : Activity() {
     private lateinit var radius: EditText
     private lateinit var cooldown: EditText
     private lateinit var deactivateBtn: Button
+    private lateinit var unlockOnLeave: CheckBox
+    private lateinit var shizukuBtn: Button
+    private val shizukuListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { code, result ->
+        if (code == ShizukuSetup.REQ && result == PackageManager.PERMISSION_GRANTED) runOnUiThread { setupWithShizuku() }
+    }
     private var startMin = 0
     private var endMin = 0
 
@@ -46,6 +52,9 @@ class MainActivity : Activity() {
 
         status = TextView(this).apply { textSize = 15f; setPadding(0, 0, 0, pad) }
         root.addView(status)
+        shizukuBtn = Button(this).apply { text = "Set up with Shizuku (make device owner)"; setOnClickListener { setupWithShizuku() } }
+        root.addView(shizukuBtn)
+        rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuListener)
 
         startBtn = Button(this).apply { setOnClickListener { pickTime(true) } }
         endBtn = Button(this).apply { setOnClickListener { pickTime(false) } }
@@ -58,6 +67,8 @@ class MainActivity : Activity() {
         radius = num("Home radius (meters)", decimal = false)
         cooldown = num("Cool-down for changes (hours)", decimal = false)
         root.addView(label("Home radius (meters)")); root.addView(radius)
+        unlockOnLeave = CheckBox(this).apply { text = "End the lock early if I leave home" }
+        root.addView(unlockOnLeave)
         root.addView(label("Cool-down before any change takes effect (hours)")); root.addView(cooldown)
 
         root.addView(Button(this).apply { text = "Save"; setOnClickListener { save() } })
@@ -76,6 +87,7 @@ class MainActivity : Activity() {
         startMin = s.startMin; endMin = s.endMin
         if (s.hasHome) { lat.setText(s.homeLat.toString()); lon.setText(s.homeLon.toString()) }
         radius.setText(s.radiusM.toString()); cooldown.setText(s.cooldownHours.toString())
+        unlockOnLeave.isChecked = s.unlockOnLeave
 
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
@@ -84,6 +96,38 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); refresh() }
+
+    override fun onDestroy() {
+        rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuListener)
+        super.onDestroy()
+    }
+
+    private fun setupWithShizuku() {
+        when (ShizukuSetup.state()) {
+            ShizukuSetup.State.NOT_RUNNING -> AlertDialog.Builder(this)
+                .setMessage("Shizuku isn't running. Install Shizuku, start it (Wireless debugging or root), then try again.")
+                .setPositiveButton("OK", null).show()
+            ShizukuSetup.State.NO_PERMISSION -> ShizukuSetup.requestPermission()
+            ShizukuSetup.State.READY -> {
+                shizukuBtn.isEnabled = false
+                Thread {
+                    val (code, out) = try { ShizukuSetup.setDeviceOwner(this) } catch (e: Exception) { -1 to e.toString() }
+                    runOnUiThread {
+                        shizukuBtn.isEnabled = true
+                        val ok = Policy.isOwner(this)
+                        if (ok) { Policy.applyBaseline(this); EnforcerService.start(this) }
+                        val hint = if (!ok && out.contains("account", true))
+                            "\n\nRemove ALL accounts (Settings → Accounts) first, then try again. You can add them back afterwards." else ""
+                        AlertDialog.Builder(this)
+                            .setTitle(if (ok) "NightLock is now device owner ✅" else "Failed (exit $code)")
+                            .setMessage(out.ifBlank { "(no output)" } + hint)
+                            .setPositiveButton("OK", null).show()
+                        refresh()
+                    }
+                }.start()
+            }
+        }
+    }
 
     private fun label(t: String) = TextView(this).apply { text = t; textSize = 13f; setPadding(0, 24, 0, 4) }
     private fun num(hint: String, decimal: Boolean = true) = EditText(this).apply {
@@ -104,6 +148,7 @@ class MainActivity : Activity() {
                   else "⚠️ NOT device owner — locking can be bypassed. See README to run:\nadb shell dpm set-device-owner com.yogev.nightlock/.AdminReceiver\n")
         if (store.configured) {
             sb.append("Active schedule: ${Schedule.fmt(s.startMin)}–${Schedule.fmt(s.endMin)}, radius ${s.radiusM} m, cool-down ${s.cooldownHours} h\n")
+            sb.append("Leaving home ends the lock: ${if (s.unlockOnLeave) "yes" else "no"}\n")
             sb.append("Home: ${if (s.hasHome) "%.5f, %.5f".format(s.homeLat, s.homeLon) else "NOT SET"}\n")
         } else sb.append("Not configured yet — first save applies immediately.\n")
         store.pending?.let { sb.append("⏳ Pending change applies at ${fmtTime(store.pendingApplyAt)}\n") }
@@ -111,6 +156,7 @@ class MainActivity : Activity() {
         sb.append(if (store.lastFixTime == 0L) "Location: no fix yet\n"
                   else "Location fix ${fixAge / 60000} min ago — ${if (Enforcer.atHome(store, s, now)) "at home" else "not at home"}\n")
         status.text = sb
+        shizukuBtn.visibility = if (Policy.isOwner(this)) View.GONE else View.VISIBLE
 
         deactivateBtn.text = when {
             store.deactivateAt == 0L -> "Request removal (waits cool-down)"
@@ -157,6 +203,7 @@ class MainActivity : Activity() {
                 lat.text.toString().toDouble(), lon.text.toString().toDouble(),
                 radius.text.toString().toInt().coerceIn(30, 5000),
                 cooldown.text.toString().toInt().coerceIn(0, 24 * 14),
+                unlockOnLeave.isChecked,
             )
         } catch (e: NumberFormatException) {
             Toast.makeText(this, "Fill in all fields (home location is required)", Toast.LENGTH_LONG).show(); return

@@ -12,7 +12,9 @@ The only thing that still works is the **phone app**, so you can make emergency 
 - In the window and within the radius of home → `lockedUntil = window end`. The phone is pinned to a black
   lock screen (lock-task mode). The status bar, home, recents and power menu are disabled, and the lock screen
   becomes the launcher, so it also comes back after a reboot.
-- The lock does **not** end if you leave home. Only the end time ends it.
+- **"End the lock early if I leave home"** (on by default): the lock ends as soon as a fresh GPS fix puts you
+  outside the radius, with a margin of at least 50 m so GPS drift indoors doesn't end it. If you come back home
+  before the window ends, it locks again. Turn this off and only the end time ends a lock.
 - While the app is installed: location can't be switched off, the date/time/time zone must be automatic,
   factory reset and safe mode are blocked, and the app can't be uninstalled or force-stopped.
   Mock (fake GPS) locations are ignored.
@@ -25,7 +27,16 @@ Removing the app works the same way: request it, wait out the cool-down, then pr
 That last step only works outside a lock.
 
 ## Install (one time)
-Device Owner can only be set on a phone with **no accounts on it**:
+Device Owner can only be set on a phone with **no accounts on it**.
+
+### Option A: Shizuku (no computer needed)
+1. Settings → Passwords & accounts: **remove every account**. Your data stays on the phone.
+2. Install [Shizuku](https://shizuku.rikka.app/) and start it with Wireless debugging (or root).
+3. Install `NightLock.apk` and open it. Tap **"Set up with Shizuku (make device owner)"** and allow the Shizuku permission.
+   NightLock runs `dpm set-device-owner` through Shizuku and shows you the result.
+4. Add your accounts back and configure NightLock (step 5 below).
+
+### Option B: adb from a computer
 
 1. Settings → Passwords & accounts: **remove every account** (Google, Samsung, …). Your data stays on the phone.
 2. Turn on Developer options → USB debugging.
