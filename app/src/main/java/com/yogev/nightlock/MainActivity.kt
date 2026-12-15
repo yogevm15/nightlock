@@ -14,7 +14,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -61,12 +59,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -75,17 +71,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -96,11 +91,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.yogev.nightlock.ui.Fmt
-import com.yogev.nightlock.ui.LocationFetcher
 import com.yogev.nightlock.ui.NightLockTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -539,97 +531,55 @@ private fun TimeTile(label: String, time: Pair<String, String?>, icon: Int, modi
 
 @Composable
 private fun HomeCard(d: Settings, s: Snap, onChange: (Settings) -> Unit, toast: (String) -> Unit) {
-    val ctx = LocalContext.current
-    val fetcher = remember { LocationFetcher(ctx) }
-    DisposableEffect(Unit) { onDispose { fetcher.cancel() } }
-    var fetching by remember { mutableStateOf(false) }
-    var accuracy by remember { mutableStateOf<Float?>(null) }
-    var editCoords by remember { mutableStateOf(false) }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-
-    fun locate() {
-        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION); return
-        }
-        fetching = true; accuracy = null
-        fetcher.fetch(onProgress = { accuracy = it.accuracy }) { loc ->
-            fetching = false
-            if (loc == null) toast("Couldn't get a GPS fix. Try near a window.")
-            else {
-                onChange(d.copy(homeLat = loc.latitude, homeLon = loc.longitude))
-                toast("Home set (±${loc.accuracy.toInt()} m)")
-            }
-        }
+    val picker = rememberLauncherForActivityResult(MapPickerActivity.Contract()) { r ->
+        if (r != null) { onChange(d.copy(homeLat = r.lat, homeLon = r.lon, radiusM = r.radiusM)); toast("Home updated") }
     }
+    fun open() = picker.launch(MapPickerActivity.Result(d.homeLat, d.homeLon, d.radiusM))
 
     SectionCard("Home", Icons.Filled.Home) {
         if (d.hasHome) {
-            ListItem(
-                onClick = {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${d.homeLat},${d.homeLon}?q=${d.homeLat},${d.homeLon}(Home)")))
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                leadingContent = { Icon(Icons.Filled.Place, null, tint = MaterialTheme.colorScheme.primary) },
-                supportingContent = { Text("Tap to view on map") },
-                trailingContent = { IconButton(onClick = { editCoords = true }) { Icon(Icons.Filled.Edit, "Edit coordinates") } },
-            ) { Text("%.5f, %.5f".format(java.util.Locale.US, d.homeLat, d.homeLon)) }
-        } else {
-            Text("Stand at home and set your location.", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = ::locate, enabled = !fetching) {
-                if (fetching) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(accuracy?.let { "Locating · ±${it.toInt()} m" } ?: "Locating…")
-                } else {
-                    Icon(Icons.Filled.LocationOn, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (d.hasHome) "Use current location" else "Set to current location")
+            Surface(
+                onClick = ::open,
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth().height(180.dp),
+            ) {
+                com.yogev.nightlock.ui.MapPreview(d.homeLat, d.homeLon, d.radiusM, Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Radius ${Fmt.distance(d.radiusM.toFloat())}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        when {
+                            s.fixTime == 0L -> "Waiting for GPS"
+                            s.atHome -> "You're inside it now"
+                            s.distance != null -> "You're ${Fmt.distance(s.distance)} away"
+                            else -> ""
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(onClick = ::open) {
+                    Icon(Icons.Filled.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Change")
                 }
             }
-            if (!d.hasHome) TextButton(onClick = { editCoords = true }) { Text("Enter manually") }
-        }
-        HorizontalDivider(Modifier.padding(vertical = 16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Home radius", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text(Fmt.distance(d.radiusM.toFloat()), style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary)
-        }
-        val radius = rememberSliderState(d.radiusM.toFloat(), 37, 50f..1000f)
-        LaunchedEffect(d.radiusM) { if (radius.value.toInt() != d.radiusM) radius.value = d.radiusM.toFloat() }
-        Slider(
-            state = radius,
-            onValueChange = { radius.value = it; onChange(d.copy(radiusM = (it / 25).toInt() * 25)) },
-        )
-        Text(
-            "How close to home counts as \"home\". 100–200 m works for most homes. Make it bigger if GPS is poor indoors.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-
-    if (editCoords) {
-        var lat by remember { mutableStateOf(if (d.hasHome) d.homeLat.toString() else "") }
-        var lon by remember { mutableStateOf(if (d.hasHome) d.homeLon.toString() else "") }
-        val la = lat.replace(',', '.').toDoubleOrNull(); val lo = lon.replace(',', '.').toDoubleOrNull()
-        val valid = la != null && lo != null && la in -90.0..90.0 && lo in -180.0..180.0
-        AlertDialog(
-            onDismissRequest = { editCoords = false },
-            title = { Text("Home coordinates") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val kb = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-                    OutlinedTextField(lat, { lat = it }, label = { Text("Latitude") }, singleLine = true, keyboardOptions = kb)
-                    OutlinedTextField(lon, { lon = it }, label = { Text("Longitude") }, singleLine = true, keyboardOptions = kb)
+        } else {
+            Surface(
+                onClick = ::open,
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth().height(140.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Icon(Icons.Filled.Place, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Choose your home on the map", style = MaterialTheme.typography.titleSmall)
+                    Text("Tap to open the map", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            },
-            confirmButton = {
-                TextButton(enabled = valid, onClick = { onChange(d.copy(homeLat = la!!, homeLon = lo!!)); editCoords = false }) { Text("OK") }
-            },
-            dismissButton = { TextButton(onClick = { editCoords = false }) { Text("Cancel") } },
-        )
+            }
+        }
     }
 }
 

@@ -19,8 +19,10 @@ android {
         applicationId = "com.yogev.nightlock"
         minSdk = 31
         targetSdk = 36
-        versionCode = 4
-        versionName = "2.0.1"
+        versionCode = 5
+        versionName = "2.1"
+        // Map native libraries: modern phones only (keeps the APK small).
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     signingConfigs {
@@ -68,6 +70,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
+    implementation("org.maplibre.gl:android-sdk:13.8.0")
 
     // Screenshot tests rendered on the JVM (no emulator needed): ./gradlew testDebugUnitTest
     testImplementation("junit:junit:4.13.2")

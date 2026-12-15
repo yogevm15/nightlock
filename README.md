@@ -14,6 +14,9 @@ The only thing that still works is the **phone app**, so you can make emergency 
 The UI is Jetpack Compose with Material 3 and Material You colors taken from your wallpaper.
 Screenshots are rendered on the JVM with Robolectric (`./gradlew testDebugUnitTest` writes them to `app/build/screenshots/`).
 
+Maps: [MapLibre](https://maplibre.org/) with [OpenFreeMap](https://openfreemap.org/) tiles (no API key).
+Address search: OpenStreetMap Nominatim. Map data © OpenStreetMap contributors.
+
 ## How it works
 - The app is the phone's **Device Owner**, which is what makes it impossible to remove or bypass.
 - A foreground service checks GPS and the clock every 30 s. Alarms re-check it if the service gets killed.
@@ -56,8 +59,8 @@ Device Owner can only be set on a phone with **no accounts on it**.
    (If it says "already several accounts on the device", an account is still there. Check work profiles,
    Samsung/Xiaomi accounts and WhatsApp/Signal "accounts" too.)
 4. Add your accounts back.
-5. Open NightLock: set the start and end times, tap "Use my current location as home" while you're at home,
-   set the radius (150 m by default) and press **Save**.
+5. Open NightLock: set the bedtime and wake-up times, tap the **Home** card to choose your home on the map
+   (drag the map under the pin, search an address, or use "my location"), set the radius, then press **Activate**.
 
 ## Updating
 Build with the **same signing key** (`release.jks`, not in git) and run `adb install -r app-release.apk`
