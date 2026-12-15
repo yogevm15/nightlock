@@ -143,7 +143,7 @@ private suspend fun searchPlaces(q: String): List<Place> = withContext(Dispatche
     } finally { c.disconnect() }
 }
 
-private object BuildConfigLite { const val VERSION = "2.5" }
+private object BuildConfigLite { const val VERSION = "2.5.1" }
 
 @SuppressLint("MissingPermission")
 private fun lastKnown(ctx: Context): LatLng? {

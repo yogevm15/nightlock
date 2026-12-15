@@ -67,11 +67,24 @@ object ShizukuSetup {
             }
             authRe.find(line)?.let { owners[user to it.groupValues[1]] = it.groupValues[2] }
         }
-        return raw.map { FoundAccount(it.user, it.userName, it.name, it.type, owners[it.user to it.type]) }
+        // An account whose app is disabled has no registered authenticator. Android keeps it but
+        // doesn't count it (AccountManagerService only returns types with a live authenticator), so
+        // skip it, but only for users whose authenticator list was actually parsed.
+        val usersWithAuth = owners.keys.map { it.first }.toSet()
+        return raw.filter { owners.containsKey(it.user to it.type) || it.user !in usersWithAuth }
+            .map { FoundAccount(it.user, it.userName, it.name, it.type, owners[it.user to it.type]) }
     }
 
-    /** Uninstalls [pkg] for one user, keeping its data, which also drops its accounts. Undo with [restore]. */
-    fun removeTemporarily(userId: Int, pkg: String) = exec("pm", "uninstall", "-k", "--user", "$userId", pkg)
+    /**
+     * Turns [pkg] off for one user. Nothing is uninstalled and its data and accounts stay, but while
+     * it's disabled its authenticator is gone so Android doesn't count its accounts. Undo with [restore].
+     */
+    fun removeTemporarily(userId: Int, pkg: String) = exec("pm", "disable-user", "--user", "$userId", pkg)
 
-    fun restore(userId: Int, pkg: String) = exec("cmd", "package", "install-existing", "--user", "$userId", pkg)
+    /** Re-enables [pkg]. Falls back to install-existing for apps removed by NightLock 2.5 (pm uninstall -k). */
+    fun restore(userId: Int, pkg: String): Pair<Int, String> {
+        val r = exec("pm", "enable", "--user", "$userId", pkg)
+        if (r.first == 0 && !r.second.contains("Exception", true)) return r
+        return exec("cmd", "package", "install-existing", "--user", "$userId", pkg)
+    }
 }

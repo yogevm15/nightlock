@@ -97,6 +97,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.yogev.nightlock.ui.Fmt
 import com.yogev.nightlock.ui.NightLockTheme
+import android.widget.Toast
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
@@ -108,6 +109,9 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(this, LockActivity::class.java)); finish(); return
         }
         EnforcerService.start(this)
+        // Retry turning back on apps that were turned off during setup, if an earlier attempt failed.
+        if (Policy.isOwner(this) && Store(this).tempRemoved.isNotEmpty() &&
+            ShizukuSetup.state() == ShizukuSetup.State.READY) Thread { restoreTempRemoved(Store(this)) }.start()
         enableEdgeToEdge()
         setContent { NightLockTheme { MainScreen() } }
     }
@@ -513,14 +517,6 @@ private fun MaximumSetup(onDone: () -> Unit) {
     var accountsBlocking by remember { mutableStateOf(false) }
     val cmd = "adb shell dpm set-device-owner ${ctx.packageName}/.AdminReceiver"
 
-    fun restoreRemovedApps(store: Store) {
-        val left = store.tempRemoved.filter { e ->
-            val (u, p) = e.split(':', limit = 2)
-            ShizukuSetup.restore(u.toInt(), p).first != 0
-        }.toSet()
-        store.tempRemoved = left
-    }
-
     fun activate() {
         busy = true; error = null
         Thread {
@@ -529,9 +525,15 @@ private fun MaximumSetup(onDone: () -> Unit) {
                 busy = false
                 if (Policy.isOwner(ctx)) {
                     Policy.applyBaseline(ctx); EnforcerService.start(ctx)
-                    // Put back any apps removed to clear hidden accounts (their data was kept).
-                    val store = Store(ctx)
-                    if (store.tempRemoved.isNotEmpty()) Thread { restoreRemovedApps(store) }.start()
+                    // Turn back on any apps turned off to clear hidden accounts.
+                    Thread {
+                        val left = restoreTempRemoved(Store(ctx))
+                        if (left.isNotEmpty()) scope.launch {
+                            Toast.makeText(ctx, "Couldn't turn back on: " +
+                                left.joinToString { com.yogev.nightlock.ui.Apps.label(ctx, it.substringAfter(':')) } +
+                                ". NightLock retries next time you open it.", Toast.LENGTH_LONG).show()
+                        }
+                    }.start()
                     accountsBlocking = false
                     onDone()
                 } else {
@@ -635,6 +637,16 @@ private fun MaximumSetup(onDone: () -> Unit) {
  * Lists every account Android still counts (all users, including hidden ones Settings doesn't show)
  * and lets you temporarily remove the owning app (data kept) or open account settings.
  */
+/** Re-enables every app NightLock turned off during setup. Returns the entries that failed (kept for retry). */
+internal fun restoreTempRemoved(store: Store): Set<String> {
+    val left = store.tempRemoved.filter { e ->
+        val (u, p) = e.split(':', limit = 2)
+        runCatching { ShizukuSetup.restore(u.toInt(), p).first != 0 }.getOrDefault(true)
+    }.toSet()
+    store.tempRemoved = left
+    return left
+}
+
 @Composable
 private fun HiddenAccounts(onRetry: () -> Unit) {
     val ctx = LocalContext.current
@@ -697,30 +709,27 @@ private fun HiddenAccounts(onRetry: () -> Unit) {
                                 if (code == 0) store.tempRemoved = store.tempRemoved + "$userId:$pkg"
                                 scope.launch {
                                     working = null; removed = store.tempRemoved
-                                    if (code != 0) scanError = "Couldn't remove $label: $out"
+                                    if (code != 0) scanError = "Couldn't turn off $label: $out"
                                     scan()
                                 }
                             }.start()
-                        }) { Text("Remove for now") }
+                        }) { Text("Turn off for now") }
                     },
                 ) { Text(label) }
             }
             if (removed.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Removed for now (data kept): " + removed.joinToString { com.yogev.nightlock.ui.Apps.label(ctx, it.substringAfter(':')) } +
-                        ". They come back automatically once protection is on. Some may ask you to sign in again.",
+                    "Turned off for now (nothing deleted): " + removed.joinToString { com.yogev.nightlock.ui.Apps.label(ctx, it.substringAfter(':')) } +
+                        ". They're turned back on automatically once protection is on.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 TextButton(onClick = {
                     Thread {
-                        store.tempRemoved.forEach { e ->
-                            val (u, p) = e.split(':', limit = 2)
-                            if (ShizukuSetup.restore(u.toInt(), p).first == 0) store.tempRemoved = store.tempRemoved - e
-                        }
+                        restoreTempRemoved(store)
                         scope.launch { removed = store.tempRemoved; scan() }
                     }.start()
-                }) { Text("Bring them back now") }
+                }) { Text("Turn them back on now") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = ::scan) { Text("Scan again") }

@@ -81,8 +81,8 @@ That last step only works outside a lock.
    ```
    If it says there are still accounts on the device, some are hidden: apps like Google Meet, WhatsApp, Telegram
    and Signal keep accounts that Settings doesn't show, and accounts in Private space or dual-app spaces count too.
-   With Shizuku, NightLock lists every one of them and can remove the owning app temporarily (data kept), then
-   restores it once protection is on.
+   With Shizuku, NightLock lists every one of them and can turn the owning app off temporarily (`pm disable-user`:
+   nothing is deleted and you stay signed in), then turns it back on once protection is on.
 4. Add your accounts back.
 5. Open NightLock: set the bedtime and wake-up times, tap the **Home** card to choose your home on the map
    (drag the map under the pin, search an address, or use "my location"), set the radius, then press **Activate**.

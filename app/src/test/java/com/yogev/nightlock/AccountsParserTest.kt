@@ -41,6 +41,21 @@ User UserInfo{11:Private space:1090}:
         )
     }
 
+    @Test fun skipsAccountsOfDisabledApps() {
+        // Instagram turned off: its account stays in the database but its authenticator is gone.
+        val d = """
+User UserInfo{0:Owner:c13}:
+  Accounts: 2
+    Account {name=someone@gmail.com, type=com.google}
+    Account {name=me, type=com.instagram.android}
+
+  RegisteredServicesCache: 1 services
+    ServiceInfo: AuthenticatorDescription {type=com.google}, ComponentInfo{com.google.android.gms/x.Auth}, uid 10140
+""".trimIndent()
+        assertEquals(listOf(ShizukuSetup.FoundAccount(0, "Owner", "someone@gmail.com", "com.google", "com.google.android.gms")),
+            ShizukuSetup.parseAccounts(d))
+    }
+
     @Test fun noAccounts() {
         assertEquals(emptyList<ShizukuSetup.FoundAccount>(),
             ShizukuSetup.parseAccounts("User UserInfo{0:Owner:c13}:\n  Accounts: 0\n"))
