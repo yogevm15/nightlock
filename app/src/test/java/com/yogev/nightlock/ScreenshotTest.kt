@@ -73,47 +73,37 @@ class ScreenshotTest {
         org.robolectric.Shadows.shadowOf(dpm).setDeviceOwner(android.content.ComponentName(ctx, AdminReceiver::class.java))
     }
 
-    /** Material icon glyphs (24-unit path data, Apache 2.0) for the fake apps' launcher icons. */
-    private val glyphs = mapOf(
-        "call" to "M20.01,15.38c-1.23,0 -2.42,-0.2 -3.53,-0.56 -0.35,-0.12 -0.74,-0.03 -1.01,0.24l-1.57,1.97c-2.83,-1.35 -5.48,-3.9 -6.89,-6.83l1.95,-1.66c0.27,-0.28 0.35,-0.67 0.24,-1.02 -0.37,-1.11 -0.56,-2.3 -0.56,-3.53 0,-0.54 -0.45,-0.99 -0.99,-0.99H4.19C3.65,3 3,3.24 3,3.99 3,13.28 10.73,21 20.01,21c0.71,0 0.99,-0.63 0.99,-1.18v-3.45c0,-0.54 -0.45,-0.99 -0.99,-0.99z",
-        "music" to "M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z",
-        "place" to "M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z",
-        "chat" to "M20,2H4c-1.1,0 -1.99,0.9 -1.99,2L2,22l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM6,9h12v2H6V9zM14,14H6v-2h8v2zM18,8H6V6h12v2z",
-    )
-
-    /** A launcher-style icon: a colored circle (lighter at the top) with a white Material glyph. */
-    private fun icon(color: Int, glyph: String): android.graphics.drawable.Drawable {
-        val size = 192f
-        val bmp = Bitmap.createBitmap(size.toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(bmp)
-        val light = androidx.core.graphics.ColorUtils.blendARGB(color, android.graphics.Color.WHITE, 0.25f)
-        val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            shader = android.graphics.LinearGradient(0f, 0f, 0f, size, light, color, android.graphics.Shader.TileMode.CLAMP)
+    /** Stock Pixel icons for the sample apps (test resources, from Google's product icons). */
+    private fun icon(name: String): android.graphics.drawable.Drawable =
+        javaClass.classLoader!!.getResourceAsStream("icons/$name.png").use {
+            android.graphics.drawable.BitmapDrawable(ctx.resources, BitmapFactory.decodeStream(it))
         }
-        c.drawCircle(size / 2, size / 2, size / 2, bg)
-        val path = androidx.core.graphics.PathParser.createPathFromPathData(glyphs.getValue(glyph))
-        c.save(); c.translate(size * 0.25f, size * 0.25f); c.scale(size * 0.5f / 24f, size * 0.5f / 24f)
-        c.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = android.graphics.Color.WHITE })
-        c.restore()
-        return android.graphics.drawable.BitmapDrawable(ctx.resources, bmp)
-    }
 
-    private fun installApp(pkg: String, label: String, color: Int, glyph: String) {
+    private fun installApp(pkg: String, label: String, icon: String) {
         val ai = android.content.pm.ApplicationInfo().apply { packageName = pkg; nonLocalizedLabel = label; flags = 0 }
         val pi = android.content.pm.PackageInfo().apply { packageName = pkg; applicationInfo = ai }
         val spm = org.robolectric.Shadows.shadowOf(ctx.packageManager)
         spm.installPackage(pi)
-        spm.setApplicationIcon(pkg, icon(color, glyph))
+        spm.setApplicationIcon(pkg, icon(icon))
     }
 
     private fun withApps() {
-        installApp("com.android.dialer", "Phone", 0xFF1E8E3E.toInt(), "call")
-        installApp("com.example.music", "Music", 0xFFE8710A.toInt(), "music")
-        installApp("com.example.maps", "Maps", 0xFF1A73E8.toInt(), "place")
-        installApp("com.example.social", "Social", 0xFFD93025.toInt(), "chat")
+        installApp(DIALER, "Phone", "dialer")
+        installApp(CLOCK, "Clock", "clock")
+        installApp(MESSAGES, "Messages", "messages")
+        installApp(MAPS, "Maps", "maps")
+        installApp(YOUTUBE, "YouTube", "youtube")
         org.robolectric.Shadows.shadowOf(ctx.getSystemService(android.telecom.TelecomManager::class.java))
-            .setDefaultDialerPackage("com.android.dialer")
-        Store(ctx).settings = Store(ctx).settings.copy(allowedApps = setOf(Settings.DIALER, "com.example.music"))
+            .setDefaultDialerPackage(DIALER)
+        Store(ctx).settings = Store(ctx).settings.copy(allowedApps = setOf(Settings.DIALER, CLOCK, MESSAGES))
+    }
+
+    private companion object {
+        const val DIALER = "com.google.android.dialer"
+        const val CLOCK = "com.google.android.deskclock"
+        const val MESSAGES = "com.google.android.apps.messaging"
+        const val MAPS = "com.google.android.apps.maps"
+        const val YOUTUBE = "com.google.android.youtube"
     }
 
     @Test fun setup_light() { rule.setContent { NightLockTheme(dark = false) { MainScreen() } }; save("1_setup") }
@@ -153,7 +143,7 @@ class ScreenshotTest {
     @Test fun block_mode_lock_screen() {
         configure(); withApps()
         val st = Store(ctx)
-        st.settings = st.settings.copy(blockMode = true, blockedApps = setOf("com.example.social"))
+        st.settings = st.settings.copy(blockMode = true, blockedApps = setOf(YOUTUBE))
         st.lockedUntil = nextWake()
         rule.setContent { NightLockTheme(dark = true) { LockScreen(onEmergency = {}, onUnlocked = {}) } }
         save("6_blocked")
