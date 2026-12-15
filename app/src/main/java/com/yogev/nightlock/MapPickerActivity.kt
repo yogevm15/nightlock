@@ -143,7 +143,7 @@ private suspend fun searchPlaces(q: String): List<Place> = withContext(Dispatche
     } finally { c.disconnect() }
 }
 
-private object BuildConfigLite { const val VERSION = "2.3" }
+private object BuildConfigLite { const val VERSION = "2.3.3" }
 
 @SuppressLint("MissingPermission")
 private fun lastKnown(ctx: Context): LatLng? {
@@ -162,6 +162,8 @@ private fun PickerScreen(start: MapPickerActivity.Result, onBack: () -> Unit, on
     val color = MaterialTheme.colorScheme.primary.toArgb()
 
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var mapError by remember { mutableStateOf<String?>(null) }
+    var styleLoaded by remember { mutableStateOf(false) }
     var center by remember { mutableStateOf<LatLng?>(null) }
     var radius by remember { mutableStateOf(start.radiusM) }
     var source by remember { mutableStateOf<GeoJsonSource?>(null) }
@@ -215,7 +217,13 @@ private fun PickerScreen(start: MapPickerActivity.Result, onBack: () -> Unit, on
     }
 
     // ---- map view with lifecycle
-    val mapView = remember { MapView(ctx).apply { onCreate(null) } }
+    val mapView = remember {
+        MapView(ctx).apply {
+            onCreate(null)
+            addOnDidFailLoadingMapListener { msg -> mapError = msg ?: "unknown error" }
+            addOnDidFinishLoadingStyleListener { mapError = null; styleLoaded = true }
+        }
+    }
     DisposableEffect(Unit) {
         mapView.onStart(); mapView.onResume()
         onDispose { fetcher.cancel(); mapView.onPause(); mapView.onStop(); mapView.onDestroy() }
@@ -248,6 +256,46 @@ private fun PickerScreen(start: MapPickerActivity.Result, onBack: () -> Unit, on
 
     Box(Modifier.fillMaxSize()) {
         AndroidView({ mapView }, Modifier.fillMaxSize())
+
+        if (!styleLoaded && mapError == null) {
+            Surface(
+                shape = MaterialTheme.shapes.large, tonalElevation = 3.dp,
+                modifier = Modifier.align(Alignment.Center).padding(top = 140.dp),
+            ) {
+                Row(Modifier.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.size(12.dp))
+                    Text("Loading map…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+
+        mapError?.let { err ->
+            Surface(
+                shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.align(Alignment.Center).padding(32.dp),
+            ) {
+                Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("The map didn't load", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(err, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = {
+                        mapError = null
+                        map?.let { m ->
+                            m.setStyle(MapUtil.style()) { style ->
+                                val t = m.cameraPosition.target!!
+                                val src = MapUtil.radiusSource(t.latitude, t.longitude, radius.toDouble())
+                                style.addSource(src)
+                                MapUtil.radiusLayers(color).forEach { style.addLayer(it) }
+                                source = src
+                                updateCircle()
+                            }
+                        }
+                    }) { Text("Retry") }
+                }
+            }
+        }
 
         // Fixed pin in the middle: the map moves under it.
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { HomePin(44.dp) }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -39,8 +40,10 @@ fun MapPreview(lat: Double, lon: Double, radiusM: Int, modifier: Modifier = Modi
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val wDp = maxWidth.value; val hDp = maxHeight.value
         var bmp by remember { mutableStateOf<Bitmap?>(null) }
-        var failed by remember { mutableStateOf(false) }
-        DisposableEffect(lat, lon, radiusM, wDp, hDp, color) {
+        var failed by remember { mutableStateOf<String?>(null) }
+        var attempt by remember { mutableStateOf(0) }
+        DisposableEffect(lat, lon, radiusM, wDp, hDp, color, attempt) {
+            failed = null
             var snap: MapSnapshotter? = null
             if (MapUtil.init(ctx)) try {
                 val opts = MapSnapshotter.Options(wDp.toInt(), hDp.toInt())
@@ -51,14 +54,23 @@ fun MapPreview(lat: Double, lon: Double, radiusM: Int, modifier: Modifier = Modi
                     .withCameraPosition(CameraPosition.Builder().target(LatLng(lat, lon))
                         .zoom(MapUtil.zoomFor(lat, radiusM.toDouble(), minOf(wDp, hDp))).build())
                 snap = MapSnapshotter(ctx, opts).also { s ->
-                    s.start({ bmp = it.bitmap }, { failed = true })
+                    s.start({ bmp = it.bitmap }, { err -> failed = err })
                 }
-            } catch (_: Throwable) { failed = true } else failed = true
+            } catch (t: Throwable) { failed = t.toString() } else failed = "map library unavailable"
             onDispose { snap?.cancel() }
         }
         bmp?.let {
             Image(it.asImageBitmap(), "Map of home", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } ?: if (!failed) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) else Unit
+        } ?: if (failed == null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        else androidx.compose.foundation.layout.Column(
+            Modifier.align(Alignment.BottomCenter).padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            androidx.compose.material3.Text("Map didn't load: $failed",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                maxLines = 3, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            androidx.compose.material3.TextButton(onClick = { attempt++ }) { androidx.compose.material3.Text("Retry") }
+        }
         HomePin()
     }
 }
