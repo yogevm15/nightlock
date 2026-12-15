@@ -10,6 +10,9 @@ class AdminReceiver : DeviceAdminReceiver() {
         Policy.applyBaseline(context)
         EnforcerService.start(context)
     }
+
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
+        context.getString(R.string.admin_disable_warning)
 }
 
 class BootReceiver : BroadcastReceiver() {

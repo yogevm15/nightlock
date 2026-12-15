@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -124,7 +125,13 @@ private data class Snap(
     val fixTime: Long,
     val distance: Float?,
     val atHome: Boolean,
-)
+    val std: Protection.Standard,
+    val autoTimeOff: Boolean,
+    val locationOff: Boolean,
+) {
+    /** Protected in either mode. */
+    val protected get() = owner || std.complete
+}
 
 private fun snap(ctx: android.content.Context): Snap {
     val st = Store(ctx); val now = System.currentTimeMillis(); val s = st.settings
@@ -134,6 +141,7 @@ private fun snap(ctx: android.content.Context): Snap {
     return Snap(
         now, Policy.isOwner(ctx), st.configured, s, st.pending, st.pendingApplyAt, st.deactivateAt,
         st.lastFixTime, dist, Enforcer.atHome(st, s, now),
+        Protection.standard(ctx), Protection.autoTimeOff(ctx), Protection.locationOff(ctx),
     )
 }
 
@@ -229,7 +237,8 @@ internal fun MainScreen() {
         ) {
             CrashCard()
             StatusCard(s)
-            if (!s.owner) SetupCard(onDone = { reload(); toast("Protection is on") })
+            if (!s.protected) SetupCard(s, onDone = { reload(); toast("Protection is on") })
+            if (s.protected && !s.owner && s.configured && s.autoTimeOff) TamperCard()
             if (s.pending != null) PendingCard(s) {
                 store.pending = null; store.pendingApplyAt = 0; reload(); toast("Scheduled change cancelled")
             }
@@ -240,7 +249,7 @@ internal fun MainScreen() {
                 cooldownApplies = s.configured && s.active.cooldownHours > 0,
             ) { draft = it }
             RulesCard(draft) { draft = it }
-            if (s.owner && s.configured) RemoveCard(s, store, reload = ::reload, toast = { toast(it) })
+            if (s.protected && s.configured) RemoveCard(s, store, reload = ::reload, toast = { toast(it) })
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -271,12 +280,13 @@ private fun StatusCard(s: Snap) {
     data class St(val icon: ImageVector?, val moon: Boolean, val title: String, val body: String, val bg: Color, val fg: Color)
     val cs = MaterialTheme.colorScheme
     val st = when {
-        !s.owner -> St(Icons.Filled.Warning, false, "Protection is off",
+        !s.protected -> St(Icons.Filled.Warning, false, "Protection is off",
             "Finish setup below. Until then NightLock can be bypassed.", cs.errorContainer, cs.onErrorContainer)
         !s.configured || !a.hasHome -> St(Icons.Filled.Info, false, "Almost there",
             "Pick your bedtime and set your home location, then tap Activate.", cs.secondaryContainer, cs.onSecondaryContainer)
         inWindow -> St(null, true, "Bedtime now",
-            if (s.atHome) "Locking…" else "The phone locks as soon as you get home.", cs.tertiaryContainer, cs.onTertiaryContainer)
+            if (s.atHome || (!s.owner && s.locationOff)) "Locking…" else "The phone locks as soon as you get home.",
+            cs.tertiaryContainer, cs.onTertiaryContainer)
         else -> {
             val next = Schedule.nextAt(s.now, a.startMin)
             St(null, true, "Locks tonight at ${Fmt.minute(ctx, a.startMin)}",
@@ -296,9 +306,15 @@ private fun StatusCard(s: Snap) {
             Text(st.title, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(st.body, style = MaterialTheme.typography.bodyMedium)
+            if (s.protected) {
+                Spacer(Modifier.height(8.dp))
+                Text(if (s.owner) "Maximum protection" else "Standard protection",
+                    style = MaterialTheme.typography.labelMedium, color = st.fg.copy(alpha = 0.75f))
+            }
             if (s.configured && a.hasHome) {
                 Spacer(Modifier.height(12.dp))
                 val loc = when {
+                    !s.owner && s.locationOff -> "Location is off. NightLock assumes you're home"
                     s.fixTime == 0L -> "Waiting for GPS…"
                     s.atHome -> "At home" + (s.distance?.let { " · ${Fmt.distance(it)} from center" } ?: "")
                     s.distance != null -> "Away · ${Fmt.distance(s.distance)} from home"
@@ -345,7 +361,147 @@ private fun CrashCard() {
 // ---------------------------------------------------------------- setup
 
 @Composable
-private fun SetupCard(onDone: () -> Unit) {
+private fun SetupCard(s: Snap, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val hasWorkProfile = remember {
+        ctx.getSystemService(android.os.UserManager::class.java).userProfiles.size > 1
+    }
+    var maximum by remember { mutableStateOf(false) }
+    SectionCard("Set up protection", Icons.Filled.Lock) {
+        Text("Choose how strongly NightLock protects your phone. You can switch later.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        ModeOption(
+            selected = !maximum, onClick = { maximum = false },
+            title = "Standard", badge = if (hasWorkProfile) "Works with your work profile" else "Recommended",
+            body = "Quick setup inside the app. Works with a work profile. Someone determined could get around it " +
+                "by rebooting into safe mode.",
+        )
+        Spacer(Modifier.height(8.dp))
+        ModeOption(
+            selected = maximum, onClick = { maximum = true },
+            title = "Maximum", badge = null,
+            body = "Can't be bypassed or uninstalled. Needs Shizuku or a computer, and all accounts removed during " +
+                "setup. Android doesn't allow a work profile in this mode.",
+        )
+        if (maximum) MaximumSetup(onDone) else StandardSetup(s)
+    }
+}
+
+@Composable
+private fun ModeOption(selected: Boolean, onClick: () -> Unit, title: String, badge: String?, body: String) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick, shape = MaterialTheme.shapes.large,
+        color = if (selected) cs.secondaryContainer else cs.surfaceContainerHigh,
+        contentColor = if (selected) cs.onSecondaryContainer else cs.onSurface,
+        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, cs.primary) else null,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(16.dp)) {
+            androidx.compose.material3.RadioButton(selected = selected, onClick = null)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    badge?.let {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(shape = CircleShape, color = cs.primary, contentColor = cs.onPrimary) {
+                            Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(8.dp, 2.dp))
+                        }
+                    }
+                }
+                Text(body, style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandardSetup(s: Snap) {
+    val ctx = LocalContext.current
+    val fineGranted = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val bgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val fineLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (it.values.any { g -> g }) bgLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+    fun appInfo() = ctx.startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+
+    CheckStep(1, s.std.backgroundLocation, "Location: Allow all the time",
+        "So NightLock knows you're home at night, even when the app is closed.") {
+        FilledTonalButton(onClick = {
+            if (!fineGranted) fineLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            else bgLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }) { Text("Allow location") }
+    }
+    CheckStep(2, s.std.accessibility, "Allow restricted settings",
+        "Android blocks accessibility for apps installed outside the Play Store. Open App info, tap ⋮ (top right), " +
+            "then Allow restricted settings. If you don't see ⋮, skip this step.") {
+        OutlinedButton(onClick = ::appInfo) { Text("Open App info") }
+    }
+    CheckStep(3, s.std.accessibility, "Turn on NightLock in Accessibility",
+        "Under Downloaded apps (or Installed apps) → NightLock → On. This is what keeps other apps closed during a lock.") {
+        FilledTonalButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+            Text("Open Accessibility")
+        }
+    }
+    CheckStep(4, s.std.admin, "Activate device admin", "Stops NightLock from being uninstalled.") {
+        FilledTonalButton(onClick = {
+            ctx.startActivity(Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, Policy.admin(ctx))
+                .putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Stops NightLock from being uninstalled. You can remove it from the app after the cool-down."))
+        }) { Text("Activate") }
+    }
+    CheckStep(5, s.std.battery, "Let NightLock run in the background", "Optional, but stops Android from pausing it overnight.") {
+        OutlinedButton(onClick = {
+            ctx.startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+        }) { Text("Allow") }
+    }
+}
+
+@Composable
+private fun CheckStep(n: Int, done: Boolean, title: String, body: String, action: @Composable () -> Unit) {
+    Row(Modifier.padding(top = 16.dp)) {
+        Surface(
+            shape = CircleShape,
+            color = if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = if (done) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        ) {
+            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                if (done) Icon(Icons.Filled.Check, "Done", Modifier.size(18.dp))
+                else Text("$n", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!done) { Spacer(Modifier.height(8.dp)); action() }
+        }
+    }
+}
+
+@Composable
+private fun TamperCard() {
+    val ctx = LocalContext.current
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text("Automatic date & time is off", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text("Changing the clock could skip the night lock, so other apps are blocked until you turn automatic " +
+                "date & time (and time zone) back on.", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(12.dp))
+            FilledTonalButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS)) }) {
+                Text("Open date & time settings")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaximumSetup(onDone: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -386,13 +542,7 @@ private fun SetupCard(onDone: () -> Unit) {
         }
     }
 
-    SectionCard("Set up protection", Icons.Filled.Lock) {
-        Text(
-            "NightLock needs to become the phone's device owner. That's what stops it from being " +
-                "uninstalled or bypassed. You only do this once.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    Column {
         Step(1, "Remove all accounts", "Android only allows this on a phone with no accounts. Your data stays.") {
             OutlinedButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_SYNC_SETTINGS)) }) {
                 Text("Open account settings")
@@ -455,7 +605,7 @@ private fun SetupCard(onDone: () -> Unit) {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Step(3, "Add your accounts back", "Do this after protection shows as on.", content = null)
+        Step(3, "Add your accounts back", "Do this after protection shows as on. A work profile can't be added back in this mode.", content = null)
     }
 }
 
@@ -747,10 +897,14 @@ private fun RemoveCard(s: Snap, store: Store, reload: () -> Unit, toast: (String
             TextButton(onClick = {
                 confirm = false
                 if (Enforcer.isLocked(ctx)) return@TextButton
-                Policy.removeEverything(ctx)
+                if (Policy.isOwner(ctx)) Policy.removeEverything(ctx)
+                else {
+                    try { Policy.dpm(ctx).removeActiveAdmin(Policy.admin(ctx)) } catch (_: Exception) {}
+                    GuardService.instance?.disableSelf()
+                }
                 store.configured = false; store.deactivateAt = 0
                 ctx.stopService(Intent(ctx, EnforcerService::class.java))
-                reload(); toast("Protection removed. You can uninstall NightLock now.")
+                reload(); toast("Protection removed. You can now uninstall NightLock, switch modes, or add a work profile.")
             }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },

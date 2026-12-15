@@ -66,11 +66,12 @@ class LockActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (!Enforcer.isLocked(this)) { release(); return }
-        try { startLockTask() } catch (_: Exception) {}
+        // Lock-task (pinning) only in Maximum mode; without device owner it would show a "pin this app?" prompt.
+        if (Policy.isOwner(this)) try { startLockTask() } catch (_: Exception) {}
     }
 
     private fun release() {
-        try { stopLockTask() } catch (_: Exception) {}
+        if (Policy.isOwner(this)) try { stopLockTask() } catch (_: Exception) {}
         Policy.releaseLock(this)
         finish()
     }

@@ -18,6 +18,19 @@ Screenshots are rendered on the JVM with Robolectric (`./gradlew testDebugUnitTe
 Maps: [MapLibre](https://maplibre.org/) with [OpenFreeMap](https://openfreemap.org/) tiles (no API key).
 Address search: OpenStreetMap Nominatim. Map data © OpenStreetMap contributors.
 
+## Two protection modes
+| | **Standard** | **Maximum** |
+|---|---|---|
+| Work profile | ✅ Works | ❌ Android doesn't allow it with a device owner |
+| Setup | In-app checklist | Remove all accounts + Shizuku or adb |
+| Locking | Accessibility service sends every non-excluded app back to the lock screen | Lock-task mode (pinning) |
+| Uninstall | Device admin; NightLock's own Settings pages are blocked until removal's cool-down passes | Blocked by Android |
+| Location off at night | Counts as "home" (fails closed) | Can't be turned off |
+| Clock changes | Other apps are blocked while automatic date & time is off | Can't be changed |
+| Known bypass | Rebooting into safe mode; factory reset | None |
+
+To switch modes, use **Remove NightLock** (it waits for the cool-down), then set up the other mode.
+
 ## How it works
 - The app is the phone's **Device Owner**, which is what makes it impossible to remove or bypass.
 - A foreground service checks GPS and the clock every 30 s. Alarms re-check it if the service gets killed.
@@ -40,7 +53,9 @@ Removing the app works the same way: request it, wait out the cool-down, then pr
 That last step only works outside a lock.
 
 ## Install (one time)
-Device Owner can only be set on a phone with **no accounts on it**.
+**Standard mode:** install the APK, open NightLock, choose Standard and follow the checklist.
+
+**Maximum mode:** Device Owner can only be set on a phone with **no accounts on it**.
 
 ### Option A: Shizuku (no computer needed)
 1. Settings → Passwords & accounts: **remove every account**. Your data stays on the phone.

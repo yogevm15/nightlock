@@ -60,7 +60,9 @@ object Enforcer {
         }
 
         val s = st.settings
-        if (st.configured && st.lockedUntil <= now && Schedule.inWindow(now, s) && atHome(st, s, now)) {
+        // Standard mode can't stop you switching location off, so "location off" counts as home (fail closed).
+        val home = atHome(st, s, now) || (!Policy.isOwner(ctx) && Protection.locationOff(ctx))
+        if (st.configured && st.lockedUntil <= now && Schedule.inWindow(now, s) && home) {
             st.lockedUntil = Schedule.nextAt(now, s.endMin)
             Log.i(TAG, "LOCKING until ${st.lockedUntil}")
         }
@@ -71,11 +73,21 @@ object Enforcer {
         }
 
         if (st.lockedUntil > now) {
-            Policy.engageLock(ctx)
-            // Already pinned (lock screen or an emergency call in the dialer) -> don't yank the user around.
-            val am = ctx.getSystemService(ActivityManager::class.java)
-            if (am?.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
-                ctx.startActivity(Intent(ctx, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (Policy.isOwner(ctx)) {
+                Policy.engageLock(ctx)
+                // Already pinned (lock screen or an emergency call in the dialer) -> don't yank the user around.
+                val am = ctx.getSystemService(ActivityManager::class.java)
+                if (am?.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
+                    ctx.startActivity(Intent(ctx, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            } else {
+                // Standard mode: the accessibility guard knows what's in front; leave excluded apps alone.
+                val guard = GuardService.instance
+                val fg = GuardService.foreground
+                if (guard == null) {
+                    try { ctx.startActivity(Intent(ctx, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    catch (_: Exception) {}
+                } else if (fg == null || !guard.allowedDuringLock(fg)) guard.toLockScreen()
             }
         } else {
             if (st.lockedUntil != 0L) { st.lockedUntil = 0; Policy.releaseLock(ctx) }
