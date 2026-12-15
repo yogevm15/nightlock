@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -125,13 +127,42 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit) {
                 style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.7f),
             )
         }
-        OutlinedButton(
-            onClick = onEmergency,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Icon(Icons.Filled.Call, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Emergency call")
+        val apps = remember { Policy.allowedPackages(ctx, store.settings) }
+        val dialer = remember { Policy.dialerPackage(ctx) }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (apps.isNotEmpty()) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    apps.forEach { pkg ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.width(72.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { com.yogev.nightlock.ui.launchApp(ctx, pkg) }
+                                .padding(4.dp),
+                        ) {
+                            com.yogev.nightlock.ui.AppIcon(pkg, 48.dp)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                remember(pkg) { com.yogev.nightlock.ui.Apps.label(ctx, pkg) },
+                                style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f),
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+            if (dialer != null && dialer in apps) {
+                OutlinedButton(onClick = onEmergency) {
+                    Icon(Icons.Filled.Call, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Emergency call")
+                }
+            }
         }
     }
 }

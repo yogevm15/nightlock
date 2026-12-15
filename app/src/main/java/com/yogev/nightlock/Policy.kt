@@ -69,14 +69,14 @@ object Policy {
         val dpm = dpm(ctx); val a = admin(ctx)
         LOCK_ONLY.forEach { r -> safe(r) { dpm.addUserRestriction(a, r) } }
 
-        // Our app + the phone app (so emergency / incoming calls still work).
-        val pkgs = mutableListOf(ctx.packageName)
-        safe("dialer") {
-            ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage?.let { pkgs += it }
-        }
+        // Our app + the excluded apps the user chose.
+        val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings)
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, pkgs.distinct().toTypedArray()) }
-        // No home / recents / notifications / power menu while pinned. SYSTEM_INFO keeps the clock+battery.
-        safe("lockTaskFeatures") { dpm.setLockTaskFeatures(a, DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO) }
+        // HOME goes back to the lock screen (it is the launcher during a lock). No recents,
+        // notifications or power menu. SYSTEM_INFO keeps the clock and battery.
+        safe("lockTaskFeatures") {
+            dpm.setLockTaskFeatures(a, DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or DevicePolicyManager.LOCK_TASK_FEATURE_HOME)
+        }
         safe("statusBar") { dpm.setStatusBarDisabled(a, true) }
 
         // Make the lock screen the launcher, so it's what comes up after a reboot or HOME press.
@@ -87,6 +87,14 @@ object Policy {
             dpm.addPersistentPreferredActivity(a, filter, ComponentName(ctx, LockActivity::class.java))
         }
     }
+
+    fun dialerPackage(ctx: Context): String? =
+        try { ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage } catch (_: Exception) { null }
+
+    /** Resolves [Settings.allowedApps] to real package names (the dialer token to the current phone app). */
+    fun allowedPackages(ctx: Context, s: Settings): List<String> =
+        s.allowedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
+            .filter { it != ctx.packageName }.distinct()
 
     fun releaseLock(ctx: Context) {
         if (!isOwner(ctx)) return

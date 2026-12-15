@@ -15,17 +15,22 @@ data class Settings(
     val cooldownHours: Int = 24,
     /** End the lock early as soon as GPS shows you've left home. */
     val unlockOnLeave: Boolean = true,
+    /** Apps usable during a lock. [DIALER] = whatever the phone's default phone app is. */
+    val allowedApps: Set<String> = setOf(DIALER),
 ) {
     val hasHome get() = !homeLat.isNaN() && !homeLon.isNaN()
 
     fun toJson(): String = JSONObject()
         .put("startMin", startMin).put("endMin", endMin)
-        .put("homeLat", homeLat).put("homeLon", homeLon)
+        .apply { if (hasHome) put("homeLat", homeLat).put("homeLon", homeLon) }
         .put("radiusM", radiusM).put("cooldownHours", cooldownHours)
         .put("unlockOnLeave", unlockOnLeave)
+        .put("allowedApps", org.json.JSONArray(allowedApps.sorted()))
         .toString()
 
     companion object {
+        const val DIALER = "@dialer"
+
         fun fromJson(s: String): Settings {
             val o = JSONObject(s)
             return Settings(
@@ -33,6 +38,8 @@ data class Settings(
                 o.optDouble("homeLat", Double.NaN), o.optDouble("homeLon", Double.NaN),
                 o.getInt("radiusM"), o.getInt("cooldownHours"),
                 o.optBoolean("unlockOnLeave", true),
+                o.optJSONArray("allowedApps")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+                    ?: setOf(DIALER),
             )
         }
     }
@@ -85,6 +92,17 @@ class Store(context: Context) {
     var lastFixTime: Long
         get() = prefs.getLong("fixTime", 0)
         set(v) = prefs.edit().putLong("fixTime", v).apply()
+}
+
+/**
+ * Splits an edit into what may apply right away and what must wait for the cool-down.
+ * Making things stricter (removing an excluded app) is never delayed; everything else is.
+ */
+object Changes {
+    fun immediatePart(active: Settings, draft: Settings): Settings =
+        active.copy(allowedApps = active.allowedApps intersect draft.allowedApps)
+
+    fun needsCooldown(active: Settings, draft: Settings) = draft != immediatePart(active, draft)
 }
 
 object Schedule {

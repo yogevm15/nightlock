@@ -12,6 +12,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.yogev.nightlock.ui.NightLockTheme
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,8 +68,36 @@ class ScreenshotTest {
         rule.onNodeWithText("3 h").assertExists()
     }
 
+    private fun installApp(pkg: String, label: String) {
+        val ai = android.content.pm.ApplicationInfo().apply { packageName = pkg; nonLocalizedLabel = label; flags = 0 }
+        val pi = android.content.pm.PackageInfo().apply { packageName = pkg; applicationInfo = ai }
+        org.robolectric.Shadows.shadowOf(ctx.packageManager).installPackage(pi)
+    }
+
+    private fun withApps() {
+        installApp("com.android.dialer", "Phone"); installApp("com.example.music", "Music"); installApp("com.example.maps", "Maps")
+        org.robolectric.Shadows.shadowOf(ctx.getSystemService(android.telecom.TelecomManager::class.java))
+            .setDefaultDialerPackage("com.android.dialer")
+        Store(ctx).settings = Store(ctx).settings.copy(allowedApps = setOf(Settings.DIALER, "com.example.music"))
+    }
+
+    @Test fun apps_card() {
+        configure(); withApps()
+        val st = Store(ctx)
+        st.pending = st.settings.copy(allowedApps = st.settings.allowedApps + "com.example.maps")
+        st.pendingApplyAt = System.currentTimeMillis() + 3 * 3_600_000L
+        rule.setContent {
+            NightLockTheme(dark = false) {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(16.dp)) {
+                    com.yogev.nightlock.ui.AppsCard(st.pending!!, st.settings, st.pending, st.pendingApplyAt, true) {}
+                }
+            }
+        }
+        save("5_excluded_apps")
+    }
+
     @Test fun lock_screen() {
-        configure()
+        configure(); withApps()
         Store(ctx).lockedUntil = System.currentTimeMillis() + 5 * 3_600_000L
         rule.setContent { NightLockTheme(dark = true) { LockScreen(onEmergency = {}, onUnlocked = {}) } }
         save("3_lock_screen")

@@ -4,7 +4,8 @@ Locks the phone completely during a configurable night window **when you're at h
 Once a lock starts, it lasts until the end of the window. You can't unlock it, turn off location, change
 the time, reboot into safe mode, factory reset or uninstall the app.
 
-The only thing that still works is the **phone app**, so you can make emergency calls and answer incoming calls.
+Only **excluded apps** still work. By default that's just the phone app, so you can make emergency calls and answer
+incoming calls. Excluded apps appear on the lock screen, and the Home button takes you back to it.
 
 ## Screenshots
 | First run | Configured | Locked |
@@ -32,8 +33,9 @@ Address search: OpenStreetMap Nominatim. Map data © OpenStreetMap contributors.
 - During a lock, USB debugging and file transfer are disabled too.
 
 ## Anti-cheat: cool-down
-After the first save, **any change** (times, home, radius, the cool-down itself) only takes effect after the
-cool-down (default 24 h). You can't move the bedtime to 4 AM five minutes before bed.
+After the first save, changes (times, home, radius, adding an excluded app, the cool-down itself) only take effect
+after the cool-down (default 24 h, adjustable from Off up to 7 days). Changes that make things **stricter**, like removing
+an excluded app, apply immediately. You can't move the bedtime to 4 AM five minutes before bed.
 Removing the app works the same way: request it, wait out the cool-down, then press "Remove NightLock now".
 That last step only works outside a lock.
 

@@ -177,8 +177,18 @@ internal fun MainScreen() {
             store.settings = draft; store.configured = true; store.pending = null; store.pendingApplyAt = 0
             toast("Saved. Your schedule is active.")
         } else {
-            store.pending = draft; store.pendingApplyAt = now + cd * 3_600_000L
-            toast("Change scheduled for ${Fmt.dayTime(ctx, store.pendingApplyAt)}")
+            val active = store.settings
+            val immediate = Changes.immediatePart(active, draft)
+            val removedNow = immediate != active
+            store.settings = immediate
+            if (!Changes.needsCooldown(active, draft)) {
+                store.pending = null; store.pendingApplyAt = 0
+                toast("Saved")
+            } else {
+                store.pending = draft; store.pendingApplyAt = now + cd * 3_600_000L
+                toast((if (removedNow) "Removed apps right away. " else "") +
+                    "The rest applies ${Fmt.dayTime(ctx, store.pendingApplyAt)}")
+            }
         }
         Enforcer.tick(ctx); reload()
     }
@@ -197,14 +207,15 @@ internal fun MainScreen() {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val cd = s.active.cooldownHours
+                        val delayed = s.configured && cd > 0 && Changes.needsCooldown(s.active, draft)
                         Text(
-                            if (!s.configured || cd == 0) "Applies right away" else "Applies in ${Fmt.hours(cd)}",
+                            if (!delayed) "Applies right away" else "Applies in ${Fmt.hours(cd)}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
                         if (s.configured) TextButton(onClick = { draft = baseline }) { Text("Discard") }
-                        Button(onClick = { if (!s.configured || cd == 0) doSave() else confirmSave = true }) {
+                        Button(onClick = { if (!delayed) doSave() else confirmSave = true }) {
                             Text(if (!s.configured) "Activate" else "Save")
                         }
                     }
@@ -224,6 +235,10 @@ internal fun MainScreen() {
             }
             ScheduleCard(draft) { draft = it }
             HomeCard(draft, s, onChange = { draft = it }, toast = { toast(it) })
+            com.yogev.nightlock.ui.AppsCard(
+                draft = draft, active = s.active, pending = s.pending, pendingAt = s.pendingAt,
+                cooldownApplies = s.configured && s.active.cooldownHours > 0,
+            ) { draft = it }
             RulesCard(draft) { draft = it }
             if (s.owner && s.configured) RemoveCard(s, store, reload = ::reload, toast = { toast(it) })
             Spacer(Modifier.height(24.dp))
