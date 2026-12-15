@@ -1,102 +1,108 @@
 # NightLock
 
-Locks the phone completely during a configurable night window **when you're at home** (by GPS).
-Once a lock starts, it lasts until the end of the window. You can't unlock it, turn off location, change
-the time, reboot into safe mode, factory reset or uninstall the app.
+Locks your Android phone during a night window you choose, **but only when GPS shows you're at home**.
+Once a lock starts it lasts until wake-up. There's no unlock button, and NightLock blocks the usual ways around it.
 
-Only **excluded apps** still work. By default that's just the phone app, so you can make emergency calls and answer
-incoming calls. Excluded apps appear on the lock screen, and the Home button takes you back to it.
+You decide what still works at night:
+- **Allow only these:** everything is locked except a few apps. By default that's just the phone app, so you can
+  still make emergency calls and answer calls.
+- **Block these:** the phone works normally, except for the apps you list.
+
+Download the APK from [Releases](https://github.com/yogevm15/nightlock/releases).
 
 ## Screenshots
-| First run | Configured | Locked |
+| Setup | Main screen | Lock screen |
 |---|---|---|
-| <img src="docs/1_first_run_light.png" width="250"> | <img src="docs/2_configured_dark.png" width="250"> | <img src="docs/3_lock_screen.png" width="250"> |
+| <img src="docs/1_setup.png" width="250"> | <img src="docs/2_main.png" width="250"> | <img src="docs/3_lock_screen.png" width="250"> |
 
-The UI is Jetpack Compose with Material 3 and Material You colors taken from your wallpaper.
-Screenshots are rendered on the JVM with Robolectric (`./gradlew testDebugUnitTest` writes them to `app/build/screenshots/`).
-
-Maps: [MapLibre](https://maplibre.org/) with [OpenFreeMap](https://openfreemap.org/) tiles (no API key).
-Address search: OpenStreetMap Nominatim. Map data © OpenStreetMap contributors.
+| Apps during the lock | Cool-down | Block list at night |
+|---|---|---|
+| <img src="docs/4_apps.png" width="250"> | <img src="docs/5_cooldown.png" width="250"> | <img src="docs/6_blocked.png" width="250"> |
 
 ## Two protection modes
-| | **Standard** | **Maximum** |
+| | **Standard** (recommended) | **Maximum** |
 |---|---|---|
-| Work profile | ✅ Works | ❌ Android doesn't allow it with a device owner |
-| Setup | In-app checklist | Remove all accounts + Shizuku or adb |
-| Locking | Accessibility service sends every non-excluded app back to the lock screen | Lock-task mode (pinning) |
+| Setup | In-app checklist, a couple of minutes | Shizuku or adb, with all accounts removed during setup |
+| Work profile | ✅ Works | ❌ Android doesn't allow it alongside a device owner |
+| Locking | An accessibility service sends every non-allowed app back to the lock screen | Lock-task mode (screen pinning); blocked apps are suspended |
 | Uninstall | Device admin; NightLock's own Settings pages are blocked until removal's cool-down passes | Blocked by Android |
 | Location off at night | Counts as "home" (fails closed) | Can't be turned off |
 | Clock changes | Other apps are blocked while automatic date & time is off | Can't be changed |
-| Known bypass | Rebooting into safe mode; factory reset | None |
+| Known bypass | Safe mode, factory reset | None |
 
 To switch modes, use **Remove NightLock** (it waits for the cool-down), then set up the other mode.
 
 ## How it works
-- The app is the phone's **Device Owner**, which is what makes it impossible to remove or bypass.
-- A foreground service checks GPS and the clock every 30 s. Alarms re-check it if the service gets killed.
-- In the window and within the radius of home → `lockedUntil = window end`. The phone is pinned to a black
-  lock screen (lock-task mode). The status bar, home, recents and power menu are disabled, and the lock screen
-  becomes the launcher, so it also comes back after a reboot.
-- **"End the lock early if I leave home"** (on by default): the lock ends as soon as a fresh GPS fix puts you
-  outside the radius, with a margin of at least 50 m so GPS drift indoors doesn't end it. If you come back home
-  before the window ends, it locks again. Turn this off and only the end time ends a lock.
-- While the app is installed: location can't be switched off, the date/time/time zone must be automatic,
-  factory reset and safe mode are blocked, and the app can't be uninstalled or force-stopped.
-  Mock (fake GPS) locations are ignored.
-- During a lock, USB debugging and file transfer are disabled too.
+- A foreground service checks GPS and the clock every 30 s. Alarms bring it back if Android kills it.
+- In the night window and inside your home radius, the phone locks until wake-up. The lock screen shows the clock,
+  how long is left, and the apps you allowed (plus an emergency call button if the phone app is allowed).
+- **Unlock when I leave home** (on by default): a fresh GPS fix outside the radius ends the lock. There's a margin
+  of at least 50 m so GPS drift indoors doesn't end it. If you come back before wake-up, it locks again.
+  Fake (mock) GPS locations are ignored.
+- **Maximum mode:** NightLock is the phone's Device Owner. During a lock the status bar, home, recents and power
+  menu are disabled, and the lock screen becomes the launcher, so it comes back after a reboot. At all times,
+  location can't be switched off, the date, time and time zone stay automatic, safe mode and factory reset are
+  blocked, and NightLock can't be uninstalled or force-stopped. USB debugging and file transfer are off during a lock.
+- **Standard mode:** NightLock watches which app is in front and sends anything not allowed back to the lock screen.
+  Device admin stops a plain uninstall, and NightLock's own pages in Settings are blocked while it's protecting you.
 
-## Allow list or block list
-Choose what happens to apps during the lock:
-- **Allow only these** (default: just the phone app). Everything else is locked behind the lock screen.
-- **Block these**. Only the listed apps are blocked; the rest of the phone works normally. In Maximum mode, Android
-  suspends the blocked apps ("app paused"); in Standard mode, opening one shows a "blocked for the night" screen.
+## Cool-down (anti-cheat)
+After the first save, changes wait for the cool-down before they apply: times, home, radius, allowing or unblocking
+an app, switching between allow and block list, and the cool-down itself. The default is 24 h, and you can pick
+anything from Off to 7 days. The exceptions are app changes that make things **stricter**: removing an allowed app or
+blocking another app applies right away. You can't move bedtime to 4 AM five minutes before bed, and a scheduled
+change can be cancelled at any time before it applies.
 
-## Anti-cheat: cool-down
-After the first save, changes (times, home, radius, adding an excluded app, the cool-down itself) only take effect
-after the cool-down (default 24 h, adjustable from Off up to 7 days). Changes that make things **stricter** apply immediately:
-removing an allowed app, or adding a blocked app. Switching between allow list and block list always waits. You can't move the bedtime to 4 AM five minutes before bed.
-Removing the app works the same way: request it, wait out the cool-down, then press "Remove NightLock now".
+Removing NightLock works the same way: request it, wait out the cool-down, then press **Remove NightLock now**.
 That last step only works outside a lock.
 
-## Install (one time)
-**Standard mode:** install the APK, open NightLock, choose Standard and follow the checklist.
+## Install
+### Standard mode
+Install the APK, open NightLock, pick **Standard** and follow the checklist: location "Allow all the time",
+restricted settings (for apps installed outside the Play Store), the accessibility service, device admin and
+battery optimization.
 
-**Maximum mode:** Device Owner can only be set on a phone with **no accounts on it**.
+### Maximum mode
+Android only lets an app become Device Owner on a phone with **no accounts on it**. Your data stays on the phone,
+and you add the accounts back afterwards.
 
-### Option A: Shizuku (no computer needed)
-1. Settings → Passwords & accounts: **remove every account**. Your data stays on the phone.
-2. Install [Shizuku](https://shizuku.rikka.app/) and start it with Wireless debugging (or root).
-3. Install `NightLock.apk` and open it. Tap **"Set up with Shizuku (make device owner)"** and allow the Shizuku permission.
-   NightLock runs `dpm set-device-owner` through Shizuku and shows you the result.
-4. Add your accounts back and configure NightLock (step 5 below).
+1. Settings → Passwords & accounts: remove every account (Google, Samsung, …).
+2. Make NightLock the device owner, either way:
+   - **Shizuku (no computer):** install [Shizuku](https://shizuku.rikka.app/), start it with Wireless debugging,
+     then in NightLock choose **Maximum → Shizuku → Grant & activate**.
+   - **adb from a computer:** turn on USB debugging, then
+     ```
+     adb install NightLock.apk
+     adb shell dpm set-device-owner com.yogev.nightlock/.AdminReceiver
+     ```
+3. Add your accounts back.
 
-### Option B: adb from a computer
+**"There are already some accounts on the device"** even after removing them all? Some are hidden: apps like Google
+Meet, WhatsApp, Telegram, Signal and Instagram keep accounts that Settings doesn't show, and accounts in Private space
+or dual-app spaces count too. With Shizuku, NightLock lists every one and can **turn the owning app off for now**
+(`pm disable-user`). Nothing is deleted and you stay signed in, and the app is turned back on automatically once
+protection is on.
 
-1. Settings → Passwords & accounts: **remove every account** (Google, Samsung, …). Your data stays on the phone.
-2. Turn on Developer options → USB debugging.
-3. Install the APK and make it the device owner:
-   ```
-   adb install app-release.apk
-   adb shell dpm set-device-owner com.yogev.nightlock/.AdminReceiver
-   ```
-   If it says there are still accounts on the device, some are hidden: apps like Google Meet, WhatsApp, Telegram
-   and Signal keep accounts that Settings doesn't show, and accounts in Private space or dual-app spaces count too.
-   With Shizuku, NightLock lists every one of them and can turn the owning app off temporarily (`pm disable-user`:
-   nothing is deleted and you stay signed in), then turns it back on once protection is on.
-4. Add your accounts back.
-5. Open NightLock: set the bedtime and wake-up times, tap the **Home** card to choose your home on the map
-   (drag the map under the pin, search an address, or use "my location"), set the radius, then press **Activate**.
+### Then configure
+Set bedtime and wake-up, tap the **Home** card to pick your home on the map (drag the map under the pin, search
+an address, or use your location), set the radius, choose the apps, and press **Activate**.
 
 ## Updating
-Build with the **same signing key** (`release.jks`, not in git) and run `adb install -r app-release.apk`
-during the day. Debugging is only blocked during a lock, but Android turns USB debugging off when a lock starts,
-so you may need to switch it back on.
+Install a newer APK signed with the **same key** (`release.jks`, not in git) during the day, or use
+`adb install -r`. Android turns USB debugging off during a lock in Maximum mode, so you may need to switch it back on.
 
-> ⚠️ Back up `release.jks` + `keystore.properties`. Without them you can't update the app.
-> The only way out is the in-app removal, with its cool-down.
+> ⚠️ Back up `release.jks` + `keystore.properties`. Without them you can't update the app,
+> and the only way out is the in-app removal, with its cool-down.
 
 ## Build
 ```
-./gradlew assembleRelease   # needs keystore.properties + release.jks at the repo root
+./gradlew assembleRelease     # needs keystore.properties + release.jks at the repo root
 ./gradlew assembleDebug
+./gradlew testDebugUnitTest   # unit tests + screenshots in app/build/screenshots/
 ```
+The UI is Jetpack Compose with Material 3 and Material You colors from your wallpaper. The screenshots above are
+rendered on the JVM with Robolectric. MapLibre can't render there, so the tests use a pre-rendered map image
+(`app/src/test/resources/home_map.png`).
+
+Maps: [MapLibre](https://maplibre.org/) with [OpenFreeMap](https://openfreemap.org/) tiles (no API key).
+Address search: OpenStreetMap Nominatim. Map data © OpenStreetMap contributors.

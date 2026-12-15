@@ -31,12 +31,31 @@ import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.snapshotter.MapSnapshotter
 
+/**
+ * Screenshot tests put a pre-rendered map here: MapLibre's native renderer can't run on the JVM.
+ * The radius circle is drawn on top the same way MapUtil.zoomFor frames it.
+ */
+internal var fakeMapSnapshot: Bitmap? = null
+
 /** A static map image of home with its radius. Rendered off-screen, so it scrolls smoothly in a list. */
 @Composable
 fun MapPreview(lat: Double, lon: Double, radiusM: Int, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
     val color = MaterialTheme.colorScheme.primary.toArgb()
+    fakeMapSnapshot?.let { fake ->
+        val primary = MaterialTheme.colorScheme.primary
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Image(fake.asImageBitmap(), "Map of home", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val r = minOf(size.width, size.height) * 0.275f
+                drawCircle(primary.copy(alpha = 0.18f), r)
+                drawCircle(primary, r, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+            }
+            HomePin()
+        }
+        return
+    }
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val wDp = maxWidth.value; val hDp = maxHeight.value
         var bmp by remember { mutableStateOf<Bitmap?>(null) }
