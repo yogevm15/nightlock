@@ -1,6 +1,7 @@
 # NightLock
 
-Locks your Android phone during a night window you choose, **but only when GPS shows you're at home**.
+Locks your Android phone during a night window you choose, **but only when GPS shows you're at home**
+(or at any other place you add, like a partner's place).
 Once a lock starts it lasts until wake-up. There's no unlock button, and NightLock blocks the usual ways around it.
 
 You decide what still works at night:
@@ -11,13 +12,13 @@ You decide what still works at night:
 Download the APK from [Releases](https://github.com/yogevm15/nightlock/releases).
 
 ## Screenshots
-| Setup | Main screen | Lock screen |
-|---|---|---|
-| <img src="docs/1_setup.png" width="250"> | <img src="docs/2_main.png" width="250"> | <img src="docs/3_lock_screen.png" width="250"> |
+| Setup | Main screen | Places | Lock screen |
+|---|---|---|---|
+| <img src="docs/1_setup.png" width="200"> | <img src="docs/2_main.png" width="200"> | <img src="docs/7_places.png" width="200"> | <img src="docs/3_lock_screen.png" width="200"> |
 
 | Apps during the lock | Cool-down | Block list at night |
 |---|---|---|
-| <img src="docs/4_apps.png" width="250"> | <img src="docs/5_cooldown.png" width="250"> | <img src="docs/6_blocked.png" width="250"> |
+| <img src="docs/4_apps.png" width="200"> | <img src="docs/5_cooldown.png" width="200"> | <img src="docs/6_blocked.png" width="200"> |
 
 ## Two protection modes
 | | **Standard** (recommended) | **Maximum** |
@@ -34,9 +35,10 @@ To switch modes, use **Remove NightLock** (it waits for the cool-down), then set
 
 ## How it works
 - A foreground service checks GPS and the clock every 30 s. Alarms bring it back if Android kills it.
-- In the night window and inside your home radius, the phone locks until wake-up. The lock screen shows the clock,
+- **Places:** home, plus any others you add (each with its own name and radius). In the night window and inside
+  any of them, the phone locks until wake-up. The lock screen shows the clock,
   how long is left, and the apps you allowed (plus an emergency call button if the phone app is allowed).
-- **Unlock when I leave home** (on by default): a fresh GPS fix outside the radius ends the lock. There's a margin
+- **Unlock when I leave home** (on by default): a fresh GPS fix outside every place ends the lock. There's a margin
   of at least 50 m so GPS drift indoors doesn't end it. If you come back before wake-up, it locks again.
   Fake (mock) GPS locations are ignored.
 - **Maximum mode:** NightLock is the phone's Device Owner. During a lock the status bar, home, recents and power
@@ -47,10 +49,11 @@ To switch modes, use **Remove NightLock** (it waits for the cool-down), then set
   Device admin stops a plain uninstall, and NightLock's own pages in Settings are blocked while it's protecting you.
 
 ## Cool-down (anti-cheat)
-After the first save, changes wait for the cool-down before they apply: times, home, radius, allowing or unblocking
-an app, switching between allow and block list, and the cool-down itself. The default is 24 h, and you can pick
-anything from Off to 7 days. The exceptions are app changes that make things **stricter**: removing an allowed app or
-blocking another app applies right away. You can't move bedtime to 4 AM five minutes before bed, and a scheduled
+After the first save, changes wait for the cool-down before they apply: times, removing or moving a place, allowing
+or unblocking an app, switching between allow and block list, and the cool-down itself. The default is 24 h, and you
+can pick anything from Off to 7 days. The exceptions are changes that make things **stricter**: adding a place,
+removing an allowed app or blocking another app applies right away. (Moving a place adds the new spot right away
+and keeps the old one until the cool-down ends.) You can't move bedtime to 4 AM five minutes before bed, and a scheduled
 change can be cancelled at any time before it applies.
 
 Removing NightLock works the same way: request it, wait out the cool-down, then press **Remove NightLock now**.
@@ -92,7 +95,8 @@ back on the next time it starts (or use Settings → Apps → Google Play servic
 
 ### Then configure
 Set bedtime and wake-up, tap the **Home** card to pick your home on the map (drag the map under the pin, search
-an address, or use your location), set the radius, choose the apps, and press **Activate**.
+an address, or use your location), set the radius, choose the apps, and press **Activate**. Use **Add a place**
+for other places where the phone should lock too.
 
 ## Updating
 Install a newer APK signed with the **same key** (`release.jks`, not in git) during the day, or use

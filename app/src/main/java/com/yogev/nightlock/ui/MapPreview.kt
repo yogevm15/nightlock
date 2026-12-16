@@ -35,7 +35,7 @@ import org.maplibre.android.snapshotter.MapSnapshotter
  * Screenshot tests put a pre-rendered map here: MapLibre's native renderer can't run on the JVM.
  * The radius circle is drawn on top the same way MapUtil.zoomFor frames it.
  */
-internal var fakeMapSnapshot: Bitmap? = null
+internal var fakeMapSnapshot: ((lat: Double, lon: Double) -> Bitmap)? = null
 
 /** A static map image of home with its radius. Rendered off-screen, so it scrolls smoothly in a list. */
 @Composable
@@ -43,7 +43,7 @@ fun MapPreview(lat: Double, lon: Double, radiusM: Int, modifier: Modifier = Modi
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
     val color = MaterialTheme.colorScheme.primary.toArgb()
-    fakeMapSnapshot?.let { fake ->
+    fakeMapSnapshot?.invoke(lat, lon)?.let { fake ->
         val primary = MaterialTheme.colorScheme.primary
         Box(modifier, contentAlignment = Alignment.Center) {
             Image(fake.asImageBitmap(), "Map of home", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

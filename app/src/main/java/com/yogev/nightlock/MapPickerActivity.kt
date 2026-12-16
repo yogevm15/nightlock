@@ -90,20 +90,22 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
-/** Full-screen "move the map under the pin" picker for the home location + radius. */
+/** Full-screen "move the map under the pin" picker for a place: location, radius and name. */
 class MapPickerActivity : ComponentActivity() {
 
-    data class Result(val lat: Double, val lon: Double, val radiusM: Int)
+    data class Result(val lat: Double, val lon: Double, val radiusM: Int, val name: String)
 
-    /** Launch contract: input = current home (NaN if unset) + radius. */
+    /** Launch contract: input = the place being edited (lat/lon NaN for a new one). */
     class Contract : ActivityResultContract<Result, Result?>() {
         override fun createIntent(context: Context, input: Result) =
             Intent(context, MapPickerActivity::class.java)
                 .putExtra("lat", input.lat).putExtra("lon", input.lon).putExtra("radius", input.radiusM)
+                .putExtra("name", input.name)
 
         override fun parseResult(resultCode: Int, intent: Intent?) =
             if (resultCode != RESULT_OK || intent == null) null
-            else Result(intent.getDoubleExtra("lat", 0.0), intent.getDoubleExtra("lon", 0.0), intent.getIntExtra("radius", 150))
+            else Result(intent.getDoubleExtra("lat", 0.0), intent.getDoubleExtra("lon", 0.0),
+                intent.getIntExtra("radius", 150), intent.getStringExtra("name").orEmpty())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,12 +114,13 @@ class MapPickerActivity : ComponentActivity() {
         enableEdgeToEdge()
         val start = Result(
             intent.getDoubleExtra("lat", Double.NaN), intent.getDoubleExtra("lon", Double.NaN),
-            intent.getIntExtra("radius", 150),
+            intent.getIntExtra("radius", 150), intent.getStringExtra("name") ?: "Home",
         )
         setContent {
             NightLockTheme {
                 PickerScreen(start, onBack = ::finish, onDone = { r ->
-                    setResult(RESULT_OK, Intent().putExtra("lat", r.lat).putExtra("lon", r.lon).putExtra("radius", r.radiusM))
+                    setResult(RESULT_OK, Intent().putExtra("lat", r.lat).putExtra("lon", r.lon)
+                        .putExtra("radius", r.radiusM).putExtra("name", r.name))
                     finish()
                 })
             }
@@ -125,10 +128,10 @@ class MapPickerActivity : ComponentActivity() {
     }
 }
 
-private data class Place(val name: String, val lat: Double, val lon: Double)
+private data class SearchHit(val name: String, val lat: Double, val lon: Double)
 
 /** OpenStreetMap Nominatim search (one request per submitted query, per its usage policy). */
-private suspend fun searchPlaces(q: String): List<Place> = withContext(Dispatchers.IO) {
+private suspend fun searchPlaces(q: String): List<SearchHit> = withContext(Dispatchers.IO) {
     val url = URL("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=" + URLEncoder.encode(q, "UTF-8"))
     val c = url.openConnection() as HttpURLConnection
     try {
@@ -138,12 +141,12 @@ private suspend fun searchPlaces(q: String): List<Place> = withContext(Dispatche
         val arr = JSONArray(c.inputStream.bufferedReader().readText())
         (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            Place(o.getString("display_name"), o.getString("lat").toDouble(), o.getString("lon").toDouble())
+            SearchHit(o.getString("display_name"), o.getString("lat").toDouble(), o.getString("lon").toDouble())
         }
     } finally { c.disconnect() }
 }
 
-private object BuildConfigLite { const val VERSION = "2.6.4" }
+private object BuildConfigLite { const val VERSION = "2.7" }
 
 @SuppressLint("MissingPermission")
 private fun lastKnown(ctx: Context): LatLng? {
@@ -166,10 +169,11 @@ private fun PickerScreen(start: MapPickerActivity.Result, onBack: () -> Unit, on
     var styleLoaded by remember { mutableStateOf(false) }
     var center by remember { mutableStateOf<LatLng?>(null) }
     var radius by remember { mutableStateOf(start.radiusM) }
+    var name by remember { mutableStateOf(start.name) }
     var source by remember { mutableStateOf<GeoJsonSource?>(null) }
 
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<Place>>(emptyList()) }
+    var results by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
 
@@ -363,11 +367,19 @@ private fun PickerScreen(start: MapPickerActivity.Result, onBack: () -> Unit, on
                 tonalElevation = 3.dp, shadowElevation = 8.dp,
             ) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(24.dp, 20.dp, 24.dp, 16.dp)) {
-                    Text("Move the map to put the pin on your home", style = MaterialTheme.typography.bodyMedium,
+                    Text("Move the map to put the pin on the place", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(12.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = name, onValueChange = { name = it.take(40) },
+                        label = { Text("Name") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                    )
                     Spacer(Modifier.height(16.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Home radius", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text("Radius", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         Text(Fmt.distance(radius.toFloat()), style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.primary)
                     }
@@ -381,8 +393,10 @@ private fun PickerScreen(start: MapPickerActivity.Result, onBack: () -> Unit, on
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                         Button(
                             enabled = center != null,
-                            onClick = { center?.let { onDone(MapPickerActivity.Result(it.latitude, it.longitude, radius)) } },
-                        ) { Text("Set as home") }
+                            onClick = { center?.let {
+                                onDone(MapPickerActivity.Result(it.latitude, it.longitude, radius, name.trim().ifEmpty { "Place" }))
+                            } },
+                        ) { Text("Save place") }
                     }
                 }
             }

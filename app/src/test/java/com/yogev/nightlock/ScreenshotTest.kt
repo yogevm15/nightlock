@@ -51,8 +51,9 @@ class ScreenshotTest {
     }
 
     @Before fun fakeMap() {
-        com.yogev.nightlock.ui.fakeMapSnapshot =
-            javaClass.classLoader!!.getResourceAsStream("home_map.png").use { BitmapFactory.decodeStream(it) }
+        fun load(name: String) = javaClass.classLoader!!.getResourceAsStream(name).use { BitmapFactory.decodeStream(it) }
+        val home = load("home_map.png"); val other = load("place2_map.png")
+        com.yogev.nightlock.ui.fakeMapSnapshot = { lat, _ -> if (lat == PARTNER.lat) other else home }
     }
     @After fun clearFakeMap() { com.yogev.nightlock.ui.fakeMapSnapshot = null }
 
@@ -61,7 +62,7 @@ class ScreenshotTest {
 
     private fun configure() {
         val st = Store(ctx)
-        st.settings = Settings(23 * 60, 6 * 60 + 30, 32.0790, 34.7760, 150, 24, true)
+        st.settings = Settings(23 * 60, 6 * 60 + 30, listOf(Place("Home", 32.0790, 34.7760, 150)), 24, true)
         st.configured = true
         st.lastFixLat = 32.0794; st.lastFixLon = 34.7765; st.lastFixAccuracy = 12f
         st.lastFixTime = System.currentTimeMillis()
@@ -99,6 +100,7 @@ class ScreenshotTest {
     }
 
     private companion object {
+        val PARTNER = Place("Partner's place", 32.0670, 34.7900, 150)
         const val DIALER = "com.google.android.dialer"
         const val CLOCK = "com.google.android.deskclock"
         const val MESSAGES = "com.google.android.apps.messaging"
@@ -112,6 +114,14 @@ class ScreenshotTest {
         configure(); protect()
         rule.setContent { NightLockTheme(dark = true) { MainScreen() } }
         save("2_main")
+    }
+
+    @Test fun places() {
+        configure(); protect()
+        Store(ctx).settings = Store(ctx).settings.let { it.copy(places = it.places + PARTNER) }
+        rule.setContent { NightLockTheme(dark = false) { MainScreen() } }
+        rule.onNodeWithText("Add a place").performScrollTo()
+        save("7_places")
     }
 
     @Test fun lock_screen() {

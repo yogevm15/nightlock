@@ -5,13 +5,22 @@ import android.content.SharedPreferences
 import org.json.JSONObject
 import java.util.Calendar
 
+/** A place where the night lock applies (home, a partner's place...). */
+data class Place(val name: String, val lat: Double, val lon: Double, val radiusM: Int = 150) {
+    fun toJson(): JSONObject = JSONObject().put("name", name).put("lat", lat).put("lon", lon).put("radiusM", radiusM)
+
+    companion object {
+        fun fromJson(o: JSONObject) =
+            Place(o.optString("name", "Home"), o.getDouble("lat"), o.getDouble("lon"), o.optInt("radiusM", 150))
+    }
+}
+
 /** User-editable settings. Times are minutes after midnight (local time). */
 data class Settings(
     val startMin: Int = 23 * 60,
     val endMin: Int = 6 * 60 + 30,
-    val homeLat: Double = Double.NaN,
-    val homeLon: Double = Double.NaN,
-    val radiusM: Int = 150,
+    /** The phone locks at night while it's inside any of these. */
+    val places: List<Place> = emptyList(),
     val cooldownHours: Int = 24,
     /** End the lock early as soon as GPS shows you've left home. */
     val unlockOnLeave: Boolean = true,
@@ -22,12 +31,12 @@ data class Settings(
     /** Apps blocked during a lock in block mode. */
     val blockedApps: Set<String> = emptySet(),
 ) {
-    val hasHome get() = !homeLat.isNaN() && !homeLon.isNaN()
+    val hasHome get() = places.isNotEmpty()
 
     fun toJson(): String = JSONObject()
         .put("startMin", startMin).put("endMin", endMin)
-        .apply { if (hasHome) put("homeLat", homeLat).put("homeLon", homeLon) }
-        .put("radiusM", radiusM).put("cooldownHours", cooldownHours)
+        .put("places", org.json.JSONArray(places.map { it.toJson() }))
+        .put("cooldownHours", cooldownHours)
         .put("unlockOnLeave", unlockOnLeave)
         .put("allowedApps", org.json.JSONArray(allowedApps.sorted()))
         .put("blockMode", blockMode)
@@ -41,10 +50,14 @@ data class Settings(
 
         fun fromJson(s: String): Settings {
             val o = JSONObject(s)
+            val places = o.optJSONArray("places")?.let { a -> (0 until a.length()).map { Place.fromJson(a.getJSONObject(it)) } }
+                // Saved before multiple places existed: a single home.
+                ?: if (o.has("homeLat") && o.has("homeLon"))
+                    listOf(Place("Home", o.getDouble("homeLat"), o.getDouble("homeLon"), o.optInt("radiusM", 150)))
+                else emptyList()
             return Settings(
                 o.getInt("startMin"), o.getInt("endMin"),
-                o.optDouble("homeLat", Double.NaN), o.optDouble("homeLon", Double.NaN),
-                o.getInt("radiusM"), o.getInt("cooldownHours"),
+                places, o.getInt("cooldownHours"),
                 o.optBoolean("unlockOnLeave", true),
                 o.optJSONArray("allowedApps")?.let(::strings) ?: setOf(DIALER),
                 o.optBoolean("blockMode", false),
@@ -133,6 +146,8 @@ object Changes {
         allowedApps = active.allowedApps intersect draft.allowedApps,
         // Block list: adding an app is stricter.
         blockedApps = active.blockedApps union draft.blockedApps,
+        // Adding a place is stricter (locks in more places); removing or changing one waits.
+        places = active.places + draft.places.filter { it !in active.places },
     )
 
     fun needsCooldown(active: Settings, draft: Settings) = draft != immediatePart(active, draft)

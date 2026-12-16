@@ -25,7 +25,7 @@ class MaximumBlockModeTest {
             packageName = "com.example.game"; applicationInfo = ai
         })
         val st = Store(app)
-        st.settings = Settings(homeLat = 1.0, homeLon = 1.0, blockMode = true, blockedApps = setOf("com.example.game"))
+        st.settings = Settings(places = listOf(Place("Home", 1.0, 1.0)), blockMode = true, blockedApps = setOf("com.example.game"))
         st.configured = true
 
         st.lockedUntil = System.currentTimeMillis() + 3_600_000

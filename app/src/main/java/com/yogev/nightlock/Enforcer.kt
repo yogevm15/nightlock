@@ -17,24 +17,34 @@ object Enforcer {
 
     fun isLocked(ctx: Context, now: Long = System.currentTimeMillis()) = Store(ctx).lockedUntil > now
 
+    /** Distance (m) from the last fix to each place's center. */
+    fun distances(store: Store, s: Settings): List<Pair<Place, Float>> = s.places.map { p ->
+        val d = FloatArray(1)
+        Location.distanceBetween(store.lastFixLat, store.lastFixLon, p.lat, p.lon, d)
+        p to d[0]
+    }
+
+    /** The place you're in, else the nearest one, with its distance. Null without a fix or places. */
+    fun nearest(store: Store, s: Settings): Pair<Place, Float>? =
+        if (store.lastFixTime == 0L) null
+        else distances(store, s).let { ds -> ds.firstOrNull { (p, d) -> d <= p.radiusM } ?: ds.minByOrNull { it.second } }
+
+    /** Inside any place, by a fix that's recent enough to trust. */
     fun atHome(store: Store, s: Settings, now: Long): Boolean {
         if (!s.hasHome) return false
         if (now - store.lastFixTime > FIX_MAX_AGE_MS) return false
-        val d = FloatArray(1)
-        Location.distanceBetween(store.lastFixLat, store.lastFixLon, s.homeLat, s.homeLon, d)
-        return d[0] <= s.radiusM
+        return distances(store, s).any { (p, d) -> d <= p.radiusM }
     }
 
     /**
-     * Clearly away from home: a fresh fix that is outside the radius by more than its
+     * Clearly away from every place: a fresh fix that is outside each radius by more than its
      * own error margin (min 50 m), so GPS drift indoors doesn't end the lock by accident.
      */
     fun clearlyAway(store: Store, s: Settings, now: Long): Boolean {
         if (!s.hasHome) return false
         if (now - store.lastFixTime > 2 * 60 * 1000L) return false
-        val d = FloatArray(1)
-        Location.distanceBetween(store.lastFixLat, store.lastFixLon, s.homeLat, s.homeLon, d)
-        return d[0] > s.radiusM + maxOf(store.lastFixAccuracy, 50f)
+        val margin = maxOf(store.lastFixAccuracy, 50f)
+        return distances(store, s).all { (p, d) -> d > p.radiusM + margin }
     }
 
     fun onLocation(ctx: Context, loc: Location) {

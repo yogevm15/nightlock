@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -127,7 +128,10 @@ private data class Snap(
     val pendingAt: Long,
     val deactivateAt: Long,
     val fixTime: Long,
-    val distance: Float?,
+    /** The place you're in (else the nearest one) and the distance to its center. */
+    val nearest: Pair<Place, Float>?,
+    /** Distance to each place's center (empty without a fix). */
+    val distances: Map<Place, Float>,
     val atHome: Boolean,
     val std: Protection.Standard,
     val autoTimeOff: Boolean,
@@ -139,12 +143,11 @@ private data class Snap(
 
 private fun snap(ctx: android.content.Context): Snap {
     val st = Store(ctx); val now = System.currentTimeMillis(); val s = st.settings
-    val dist = if (s.hasHome && st.lastFixTime > 0) FloatArray(1).also {
-        Location.distanceBetween(st.lastFixLat, st.lastFixLon, s.homeLat, s.homeLon, it)
-    }[0] else null
+    val dist = Enforcer.nearest(st, s)
+    val all = if (st.lastFixTime > 0) Enforcer.distances(st, s).toMap() else emptyMap()
     return Snap(
         now, Policy.isOwner(ctx), st.configured, s, st.pending, st.pendingApplyAt, st.deactivateAt,
-        st.lastFixTime, dist, Enforcer.atHome(st, s, now),
+        st.lastFixTime, dist, all, Enforcer.atHome(st, s, now),
         Protection.standard(ctx), Protection.autoTimeOff(ctx), Protection.locationOff(ctx),
     )
 }
@@ -247,7 +250,7 @@ internal fun MainScreen() {
                 store.pending = null; store.pendingApplyAt = 0; reload(); toast("Scheduled change cancelled")
             }
             ScheduleCard(draft) { draft = it }
-            HomeCard(draft, s, onChange = { draft = it }, toast = { toast(it) })
+            PlacesCard(draft, s, onChange = { draft = it }, toast = { toast(it) })
             com.yogev.nightlock.ui.AppsCard(
                 draft = draft, active = s.active, pending = s.pending, pendingAt = s.pendingAt,
                 cooldownApplies = s.configured && s.active.cooldownHours > 0,
@@ -321,8 +324,8 @@ private fun StatusCard(s: Snap) {
                 val loc = when {
                     !s.owner && s.locationOff -> "Location is off. NightLock assumes you're home"
                     s.fixTime == 0L -> "Waiting for GPS…"
-                    s.atHome -> "At home" + (s.distance?.let { " · ${Fmt.distance(it)} from center" } ?: "")
-                    s.distance != null -> "Away · ${Fmt.distance(s.distance)} from home"
+                    s.atHome -> "At " + (s.nearest?.let { (p, d) -> "${p.name} · ${Fmt.distance(d)} from center" } ?: "home")
+                    s.nearest != null -> "Away · ${Fmt.distance(s.nearest.second)} from ${s.nearest.first.name}"
                     else -> "Location unknown"
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -884,43 +887,30 @@ private fun TimeTile(label: String, time: Pair<String, String?>, icon: Int, modi
 }
 
 @Composable
-private fun HomeCard(d: Settings, s: Snap, onChange: (Settings) -> Unit, toast: (String) -> Unit) {
+private fun PlacesCard(d: Settings, s: Snap, onChange: (Settings) -> Unit, toast: (String) -> Unit) {
+    // Index being edited, or -1 for a new place. Saveable: the activity may be recreated while the map is open.
+    var editing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
     val picker = rememberLauncherForActivityResult(MapPickerActivity.Contract()) { r ->
-        if (r != null) { onChange(d.copy(homeLat = r.lat, homeLon = r.lon, radiusM = r.radiusM)); toast("Home updated") }
+        val i = editing; editing = null
+        if (r == null || i == null) return@rememberLauncherForActivityResult
+        val p = Place(r.name, r.lat, r.lon, r.radiusM)
+        if (i < 0) { onChange(d.copy(places = d.places + p)); toast("${p.name} added") }
+        else { onChange(d.copy(places = d.places.toMutableList().also { it[i] = p })); toast("${p.name} updated") }
     }
-    fun open() = picker.launch(MapPickerActivity.Result(d.homeLat, d.homeLon, d.radiusM))
+    fun edit(i: Int) {
+        editing = i
+        val p = d.places.getOrNull(i)
+        picker.launch(
+            if (p != null) MapPickerActivity.Result(p.lat, p.lon, p.radiusM, p.name)
+            else MapPickerActivity.Result(Double.NaN, Double.NaN, 150, if (d.places.isEmpty()) "Home" else "")
+        )
+    }
+    var confirmRemove by remember { mutableStateOf<Int?>(null) }
 
-    SectionCard("Home", Icons.Filled.Home) {
-        if (d.hasHome) {
+    SectionCard(if (d.places.size > 1) "Places" else "Home", Icons.Filled.Home) {
+        if (d.places.isEmpty()) {
             Surface(
-                onClick = ::open,
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier.fillMaxWidth().height(180.dp),
-            ) {
-                com.yogev.nightlock.ui.MapPreview(d.homeLat, d.homeLon, d.radiusM, Modifier.fillMaxSize())
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Radius ${Fmt.distance(d.radiusM.toFloat())}", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        when {
-                            s.fixTime == 0L -> "Waiting for GPS"
-                            s.atHome -> "You're inside it now"
-                            s.distance != null -> "You're ${Fmt.distance(s.distance)} away"
-                            else -> ""
-                        },
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                FilledTonalButton(onClick = ::open) {
-                    Icon(Icons.Filled.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Change")
-                }
-            }
-        } else {
-            Surface(
-                onClick = ::open,
+                onClick = { edit(-1) },
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.fillMaxWidth().height(140.dp),
@@ -933,7 +923,59 @@ private fun HomeCard(d: Settings, s: Snap, onChange: (Settings) -> Unit, toast: 
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            return@SectionCard
         }
+        if (d.places.size > 1) {
+            Text("The phone locks at night while it's in any of these.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+        }
+        d.places.forEachIndexed { i, p ->
+            if (i > 0) Spacer(Modifier.height(16.dp))
+            Surface(
+                onClick = { edit(i) },
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth().height(if (d.places.size > 1) 140.dp else 180.dp),
+            ) {
+                com.yogev.nightlock.ui.MapPreview(p.lat, p.lon, p.radiusM, Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, style = MaterialTheme.typography.titleSmall)
+                    val dist = s.distances[p]
+                    Text(
+                        "Radius ${Fmt.distance(p.radiusM.toFloat())}" + when {
+                            dist == null -> ""
+                            dist <= p.radiusM -> " · You're here now"
+                            else -> " · You're ${Fmt.distance(dist)} away"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { edit(i) }) { Icon(Icons.Filled.Edit, "Edit ${p.name}") }
+                // At least one place is needed for the lock to ever apply.
+                if (d.places.size > 1) IconButton(onClick = { confirmRemove = i }) { Icon(Icons.Filled.Delete, "Remove ${p.name}") }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = { edit(-1) }) {
+            Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Add a place")
+        }
+    }
+
+    confirmRemove?.let { i ->
+        val p = d.places.getOrNull(i) ?: return@let
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            title = { Text("Remove ${p.name}?") },
+            text = { Text("The phone won't lock at night there anymore (after the cool-down, once you save).") },
+            confirmButton = { TextButton(onClick = {
+                onChange(d.copy(places = d.places.filterIndexed { j, _ -> j != i })); confirmRemove = null
+            }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+        )
     }
 }
 

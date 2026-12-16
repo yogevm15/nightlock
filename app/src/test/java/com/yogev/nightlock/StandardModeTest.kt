@@ -32,7 +32,7 @@ class StandardModeTest {
             ComponentName(app, GuardService::class.java).flattenToString())
         shadowOf(app.getSystemService(DevicePolicyManager::class.java)).setActiveAdmin(Policy.admin(app))
         val st = Store(app)
-        st.settings = Settings(homeLat = 32.0, homeLon = 34.0, allowedApps = setOf("com.example.music"))
+        st.settings = Settings(places = listOf(Place("Home", 32.0, 34.0)), allowedApps = setOf("com.example.music"))
         st.configured = true
         guard = Robolectric.setupService(GuardService::class.java)
         while (shadowOf(app).nextStartedActivity != null) { /* drain */ }
