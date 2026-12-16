@@ -14,8 +14,9 @@ class PauseGoogleTest {
     private val ctx get() = ApplicationProvider.getApplicationContext<android.content.Context>()
     private val calls = mutableListOf<String>()
     private val original = ShizukuSetup.runner
+    private val originalNudge = ShizukuSetup.nudge
 
-    @After fun restore() { ShizukuSetup.runner = original }
+    @After fun restore() { ShizukuSetup.runner = original; ShizukuSetup.nudge = originalNudge }
 
     private fun fake(dpm: () -> Pair<Int, String>) {
         var googleOn = true
@@ -56,6 +57,26 @@ class PauseGoogleTest {
         runCatching { ShizukuSetup.setDeviceOwnerPausingGoogle(ctx, store, setOf(0)) }
         assertEquals("pm enable --user 0 com.google.android.gms", calls.last())
         assertTrue(store.gmsOff.isEmpty())
+    }
+
+    /** Android's cached "has accounts" answer is stale until an account is added/removed. */
+    @Test fun refreshesAndroidsAccountCacheThenRetries() {
+        var nudged = false
+        ShizukuSetup.nudge = { nudged = true; calls += "nudge" }
+        fake {
+            if (nudged) 0 to "Success"
+            else 1 to "java.lang.IllegalStateException: Not allowed to set the device owner because there are already some accounts on the device"
+        }
+        val (code, _) = ShizukuSetup.setDeviceOwnerPausingGoogle(ctx, Store(ctx), setOf(0))
+        assertEquals(0, code)
+        val dpm = "dpm set-device-owner com.yogev.nightlock/.AdminReceiver"
+        assertEquals(listOf(dpm, "nudge", dpm), calls.filter { it == dpm || it == "nudge" })
+        assertEquals("pm enable --user 0 com.google.android.gms", calls.last())
+    }
+
+    @Test fun nudgeAddsAndRemovesItsOwnAccount() {
+        RefreshAuthenticatorService.nudge(ctx)
+        assertEquals(0, android.accounts.AccountManager.get(ctx).accounts.size)
     }
 
     @Test fun remembersGoogleIsOffIfItCantBeTurnedBackOn() {

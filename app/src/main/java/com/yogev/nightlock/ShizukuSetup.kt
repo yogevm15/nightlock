@@ -41,8 +41,26 @@ object ShizukuSetup {
         return code to (out + err).trim()
     }
 
-    fun setDeviceOwner(ctx: Context): Pair<Int, String> =
-        exec("dpm", "set-device-owner", "${ctx.packageName}/.AdminReceiver")
+    /**
+     * Runs set-device-owner. If it complains about accounts, it may be Android's cached answer from
+     * before apps were turned off (the cache only refreshes when an account is added or removed), so
+     * force a refresh with [RefreshAuthenticatorService.nudge] and try again for a little while.
+     */
+    fun setDeviceOwner(ctx: Context): Pair<Int, String> {
+        fun attempt() = exec("dpm", "set-device-owner", "${ctx.packageName}/.AdminReceiver")
+        fun accountsProblem(r: Pair<Int, String>) = r.first != 0 && r.second.contains("account", true)
+        var r = attempt()
+        repeat(5) {
+            if (!accountsProblem(r)) return r
+            runCatching { nudge(ctx) }
+            Thread.sleep(2_000)
+            r = attempt()
+        }
+        return r
+    }
+
+    /** Swappable in tests. */
+    internal var nudge: (Context) -> Unit = RefreshAuthenticatorService::nudge
 
     /** An account Android still sees, on any user (main, dual apps, second space...). */
     data class FoundAccount(val userId: Int, val userName: String, val name: String, val type: String, val pkg: String?)

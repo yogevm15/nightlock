@@ -59,6 +59,17 @@
         </activity>
 
         <service
+            android:name=".RefreshAuthenticatorService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accounts.AccountAuthenticator"
+                android:resource="@xml/refresh_authenticator" />
+        </service>
+
+        <service
             android:name=".EnforcerService"
             android:exported="false"
             android:foregroundServiceType="location" />
