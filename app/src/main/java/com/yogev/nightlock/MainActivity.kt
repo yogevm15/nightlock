@@ -525,10 +525,10 @@ private fun MaximumSetup(onDone: () -> Unit) {
                 if (googleUsers.isEmpty()) ShizukuSetup.setDeviceOwner(ctx)
                 else ShizukuSetup.setDeviceOwnerPausingGoogle(ctx, Store(ctx), googleUsers)
             } catch (e: Exception) { -1 to e.toString() }
-            val googleLeftOff = Store(ctx).gmsOff.isNotEmpty()
+            val googleLeftOff = Store(ctx).paused.isNotEmpty()
             scope.launch {
                 busy = false
-                if (googleLeftOff) Toast.makeText(ctx, "Couldn't turn Google Play services back on yet. " +
+                if (googleLeftOff) Toast.makeText(ctx, "Couldn't turn Google apps back on yet. " +
                     "NightLock retries when it opens; or Settings → Apps → Google Play services → Enable.", Toast.LENGTH_LONG).show()
                 if (Policy.isOwner(ctx)) {
                     Policy.applyBaseline(ctx); EnforcerService.start(ctx)
@@ -545,8 +545,11 @@ private fun MaximumSetup(onDone: () -> Unit) {
                     onDone()
                 } else {
                     accountsBlocking = out.contains("account", true)
-                    error = if (accountsBlocking) "Android still sees accounts on this phone. They're listed below."
-                            else "dpm exit $code: ${out.ifBlank { "no output" }}"
+                    error = when {
+                        out.startsWith(ShizukuSetup.STILL_VISIBLE) -> out
+                        accountsBlocking -> "Android still sees accounts on this phone. They're listed below."
+                        else -> "dpm exit $code: ${out.ifBlank { "no output" }}"
+                    }
                 }
             }
         }.start()

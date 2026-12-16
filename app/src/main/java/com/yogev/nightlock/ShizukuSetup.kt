@@ -49,15 +49,26 @@ object ShizukuSetup {
     fun setDeviceOwner(ctx: Context): Pair<Int, String> {
         fun attempt() = exec("dpm", "set-device-owner", "${ctx.packageName}/.AdminReceiver")
         fun accountsProblem(r: Pair<Int, String>) = r.first != 0 && r.second.contains("account", true)
+        // After the cache is refreshed, a remaining account shows up as a bare "Can't set package".
+        fun blocked(r: Pair<Int, String>) = accountsProblem(r) || (r.first != 0 && r.second.contains("Can't set package"))
         var r = attempt()
         repeat(5) {
-            if (!accountsProblem(r)) return r
+            if (!blocked(r)) return r
             runCatching { nudge(ctx) }
             Thread.sleep(2_000)
             r = attempt()
         }
-        return r
+        if (!blocked(r)) return r
+        // Say which accounts Android still counts, measured now (before anything paused is turned back on).
+        val still = runCatching { accounts().filter { it.type != RefreshAuthenticatorService.TYPE } }.getOrNull()
+        return r.first to STILL_VISIBLE + (still?.let(::describe) ?: "couldn't list them")
     }
+
+    const val STILL_VISIBLE = "Android still counts these accounts:\n"
+
+    fun describe(list: List<FoundAccount>): String =
+        if (list.isEmpty()) "none that NightLock can see (try again, or restart the phone and retry)"
+        else list.joinToString("\n") { "• ${it.name} (${it.type}) · app: ${it.pkg ?: "unknown"}" + if (it.userId != 0) " · user ${it.userId}" else "" }
 
     /** Swappable in tests. */
     internal var nudge: (Context) -> Unit = RefreshAuthenticatorService::nudge
@@ -111,39 +122,58 @@ object ShizukuSetup {
     /**
      * Activates with Google accounts in place: turns Google Play services off on [users] (which hides
      * its accounts from Android's check without deleting them, since the app stays installed), runs
-     * set-device-owner, and always turns it back on. If NightLock dies midway, [Store.gmsOff] makes
-     * [restoreGoogle] run on the next start.
+     * set-device-owner, and always turns everything back on. Any other Google app that still owns
+     * accounts once Play services is off gets paused the same way. If NightLock dies midway,
+     * [Store.paused] makes [restorePaused] run on the next start.
      */
     fun setDeviceOwnerPausingGoogle(ctx: Context, store: Store, users: Set<Int>): Pair<Int, String> {
-        store.gmsOff = store.gmsOff + users
         try {
             for (u in users) {
-                val r = exec("pm", "disable-user", "--user", "$u", GMS)
+                val r = pause(store, u, GMS)
                 if (r.first != 0) return r.first to "Couldn't turn off Google Play services: ${r.second}"
             }
-            // AccountManager drops the authenticator after the package-changed broadcast; wait for it.
-            val deadline = System.currentTimeMillis() + 30_000
-            while (exec("dumpsys", "account").second.contains("ComponentInfo{$GMS/") &&
-                System.currentTimeMillis() < deadline) Thread.sleep(500)
+            waitForAuthenticatorGone(GMS)
+            // Another Google app may own (or take over) Google account types. Pause those too.
+            repeat(2) {
+                val extra = runCatching { accounts() }.getOrDefault(emptyList())
+                    .filter { val p = it.pkg; p != null && p.startsWith("com.google.") && "${it.userId}:$p" !in store.paused }
+                    .map { it.userId to it.pkg!! }.toSet()
+                if (extra.isEmpty()) return@repeat
+                extra.forEach { (u, p) -> pause(store, u, p) }
+                extra.map { it.second }.toSet().forEach(::waitForAuthenticatorGone)
+            }
             return setDeviceOwner(ctx)
         } finally {
-            restoreGoogle(store)
+            restorePaused(store)
         }
     }
 
-    /** Turns Google Play services back on wherever NightLock turned it off. Returns true when nothing is left. */
-    fun restoreGoogle(store: Store): Boolean {
-        store.gmsOff = store.gmsOff.filter { u ->
-            runCatching { exec("pm", "enable", "--user", "$u", GMS).first != 0 }.getOrDefault(true)
-        }.toSet()
-        return store.gmsOff.isEmpty()
+    private fun pause(store: Store, userId: Int, pkg: String): Pair<Int, String> {
+        store.paused = store.paused + "$userId:$pkg"
+        return exec("pm", "disable-user", "--user", "$userId", pkg)
     }
 
-    /** On app start: if a previous activation was interrupted, turn Google Play services back on once Shizuku is up. */
-    fun restoreGoogleWhenPossible(ctx: Context) {
-        if (Store(ctx).gmsOff.isEmpty()) return
+    /** AccountManager drops an app's authenticator after the package-changed broadcast; wait for it. */
+    private fun waitForAuthenticatorGone(pkg: String) {
+        val deadline = System.currentTimeMillis() + 30_000
+        while (exec("dumpsys", "account").second.contains("ComponentInfo{$pkg/") &&
+            System.currentTimeMillis() < deadline) Thread.sleep(500)
+    }
+
+    /** Turns back on everything paused for activation. Returns true when nothing is left off. */
+    fun restorePaused(store: Store): Boolean {
+        store.paused = store.paused.filter { e ->
+            val (u, p) = e.split(':', limit = 2)
+            runCatching { exec("pm", "enable", "--user", u, p).first != 0 }.getOrDefault(true)
+        }.toSet()
+        return store.paused.isEmpty()
+    }
+
+    /** On app start: if a previous activation was interrupted, turn paused apps back on once Shizuku is up. */
+    fun restorePausedWhenPossible(ctx: Context) {
+        if (Store(ctx).paused.isEmpty()) return
         Shizuku.addBinderReceivedListenerSticky {
-            if (state() == State.READY) Thread { restoreGoogle(Store(ctx)) }.start()
+            if (state() == State.READY) Thread { restorePaused(Store(ctx)) }.start()
         }
     }
 }

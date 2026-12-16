@@ -23,7 +23,7 @@ class NightLockApp : Application() {
             } catch (_: Throwable) {}
             previous?.uncaughtException(thread, e)
         }
-        runCatching { ShizukuSetup.restoreGoogleWhenPossible(this) }
+        runCatching { ShizukuSetup.restorePausedWhenPossible(this) }
     }
 
     companion object {

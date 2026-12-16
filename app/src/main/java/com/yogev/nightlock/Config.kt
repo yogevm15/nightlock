@@ -100,10 +100,10 @@ class Store(context: Context) {
         get() = prefs.getStringSet("tempRemoved", emptySet())!!.toSet()
         set(v) = prefs.edit().putStringSet("tempRemoved", v).commit().let { }
 
-    /** Users on which NightLock turned Google Play services off during activation; turned back on ASAP. */
-    var gmsOff: Set<Int>
-        get() = prefs.getStringSet("gmsOff", emptySet())!!.mapNotNull { it.toIntOrNull() }.toSet()
-        set(v) = prefs.edit().putStringSet("gmsOff", v.map { "$it" }.toSet()).commit().let { }
+    /** "userId:package" turned off only for the seconds activation takes; turned back on ASAP. */
+    var paused: Set<String>
+        get() = prefs.getStringSet("paused", emptySet())!!.toSet()
+        set(v) = prefs.edit().putStringSet("paused", v).commit().let { }
 
     var deactivateAt: Long
         get() = prefs.getLong("deactivateAt", 0)
