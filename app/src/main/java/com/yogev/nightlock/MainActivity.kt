@@ -630,6 +630,11 @@ private fun MaximumSetup(onDone: () -> Unit) {
                     Text("I ran it, check")
                 }
             }
+            if (busy) {
+                Spacer(Modifier.height(8.dp))
+                Text("Activating… If Android is still re-checking accounts this can take up to 3 minutes. Keep NightLock open.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             error?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

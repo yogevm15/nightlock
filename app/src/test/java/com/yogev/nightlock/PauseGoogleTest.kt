@@ -16,7 +16,11 @@ class PauseGoogleTest {
     private val original = ShizukuSetup.runner
     private val originalNudge = ShizukuSetup.nudge
 
-    @After fun restore() { ShizukuSetup.runner = original; ShizukuSetup.nudge = originalNudge }
+    @org.junit.Before fun fast() { ShizukuSetup.retryWindowMs = 3_000; ShizukuSetup.retryPauseMs = 10 }
+    @After fun restore() {
+        ShizukuSetup.runner = original; ShizukuSetup.nudge = originalNudge
+        ShizukuSetup.retryWindowMs = 180_000; ShizukuSetup.retryPauseMs = 3_000
+    }
 
     private fun fake(dpm: () -> Pair<Int, String>) {
         var googleOn = true
@@ -126,6 +130,30 @@ User UserInfo{0:Owner:c13}:
         val (_, out) = ShizukuSetup.setDeviceOwner(ctx)
         assertTrue(out, out.startsWith(ShizukuSetup.STILL_VISIBLE))
         assertTrue(out, "someone (com.example) · app: com.example.app" in out)
+    }
+
+    /** Android's check waits on an app that never answers: don't trigger/retry until it's done. */
+    @Test fun waitsWhileAndroidsAccountCheckIsPending() {
+        var pendingPolls = 3
+        var nudged = false
+        ShizukuSetup.nudge = { nudged = true; calls += "nudge" }
+        ShizukuSetup.runner = { cmd ->
+            val c = cmd.joinToString(" "); calls += c
+            when {
+                c == "dumpsys account" -> 0 to (if (pendingPolls-- > 0)
+                    "    Session: expectLaunch false, connected true, hasFeatures, Account {name=x, type=com.whatsapp}, android.account.DEVICE_OR_PROFILE_OWNER_ALLOWED\n" +
+                    "    ServiceInfo: AuthenticatorDescription {type=com.whatsapp}, ComponentInfo{com.whatsapp/x.A}, uid 1"
+                    else "")
+                c.startsWith("dpm") -> if (nudged) 0 to "Success" else 255 to "Can't set package"
+                else -> 0 to ""
+            }
+        }
+        val (code, _) = ShizukuSetup.setDeviceOwner(ctx)
+        assertEquals(0, code)
+        assertTrue("am force-stop com.whatsapp" in calls)
+        // The nudge only happens after the pending check is gone.
+        val firstNudge = calls.indexOf("nudge")
+        assertTrue(calls.subList(0, firstNudge).count { it == "dumpsys account" } >= 3)
     }
 
     @Test fun remembersGoogleIsOffIfItCantBeTurnedBackOn() {

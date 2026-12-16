@@ -42,9 +42,12 @@ object ShizukuSetup {
     }
 
     /**
-     * Runs set-device-owner. If it complains about accounts, it may be Android's cached answer from
-     * before apps were turned off (the cache only refreshes when an account is added or removed), so
-     * force a refresh with [RefreshAuthenticatorService.nudge] and try again for a little while.
+     * Runs set-device-owner. If accounts block it, that may be Android's cached answer: it re-checks
+     * only when an account is added or removed, one check at a time, dropping extra requests, and each
+     * check asks every account's app a question that a misbehaving app (WhatsApp does this) never
+     * answers, costing 30 s per question. So: stop third-party apps that own accounts (a force-stopped
+     * app can't wake up and re-add its account), wait until no such question is pending, trigger a
+     * fresh check with [RefreshAuthenticatorService.nudge], and retry, for up to [retryWindowMs].
      */
     fun setDeviceOwner(ctx: Context): Pair<Int, String> {
         fun attempt(): Pair<Int, String> {
@@ -55,10 +58,17 @@ object ShizukuSetup {
         // After the cache is refreshed, a remaining account shows up as a bare "Can't set package".
         fun blocked(r: Pair<Int, String>) = accountsProblem(r) || (r.first != 0 && r.second.contains("Can't set package"))
         var r = attempt()
-        repeat(5) {
-            if (!blocked(r)) return r
+        if (!blocked(r)) return r
+        runCatching { stopAccountApps(ctx) }
+        val deadline = System.currentTimeMillis() + retryWindowMs
+        while (blocked(r) && System.currentTimeMillis() < deadline) {
+            val dump = runCatching { exec("dumpsys", "account").second }.getOrDefault("")
+            if (checkPending(dump)) { Thread.sleep(retryPauseMs); continue }
             runCatching { nudge(ctx) }
-            Thread.sleep(2_000)
+            Thread.sleep(retryPauseMs)
+            // Wait for the check we just triggered to finish before trying.
+            while (checkPending(runCatching { exec("dumpsys", "account").second }.getOrDefault("")) &&
+                System.currentTimeMillis() < deadline) Thread.sleep(retryPauseMs)
             r = attempt()
         }
         if (!blocked(r)) return r
@@ -66,6 +76,25 @@ object ShizukuSetup {
         val still = runCatching { accounts() }.getOrNull()
         return r.first to STILL_VISIBLE + (still?.let(::describe) ?: "couldn't list them")
     }
+
+    /** True while Android's account check is still waiting for some app to answer (see `dumpsys account`). */
+    internal fun checkPending(dump: String) =
+        dump.lineSequence().any { it.contains("hasFeatures") && it.contains("DEVICE_OR_PROFILE_OWNER") }
+
+    /** Force-stops third-party apps that own an account type, so they can't re-add accounts meanwhile. */
+    private fun stopAccountApps(ctx: Context) {
+        val authRe = Regex("""ComponentInfo\{([^/}]+)/""")
+        val pkgs = exec("dumpsys", "account").second.lineSequence()
+            .filter { it.contains("AuthenticatorDescription") }
+            .mapNotNull { authRe.find(it)?.groupValues?.get(1) }
+            .filter { it != ctx.packageName && !it.startsWith("com.google.") && !it.startsWith("com.android.") && it != "android" }
+            .toSet()
+        pkgs.forEach { exec("am", "force-stop", it) }
+    }
+
+    /** How long activation keeps retrying while Android re-checks accounts. Swappable in tests. */
+    internal var retryWindowMs = 180_000L
+    internal var retryPauseMs = 3_000L
 
     const val STILL_VISIBLE = "Android still counts these accounts:\n"
 
