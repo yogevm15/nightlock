@@ -633,6 +633,15 @@ private fun MaximumSetup(onDone: () -> Unit) {
             error?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (shizuku == ShizukuSetup.State.READY) TextButton(onClick = {
+                    Thread {
+                        val report = ShizukuSetup.diagnostics(ctx)
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("NightLock details", report)))
+                            Toast.makeText(ctx, "Copied. Paste it to the developer.", Toast.LENGTH_SHORT).show()
+                        }
+                    }.start()
+                }) { Text("Copy details") }
             }
             if ((accountsBlocking || Store(ctx).tempRemoved.isNotEmpty()) && shizuku == ShizukuSetup.State.READY) {
                 Spacer(Modifier.height(12.dp))

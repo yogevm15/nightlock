@@ -47,7 +47,13 @@ class RefreshAuthenticatorService : Service() {
             val am = AccountManager.get(ctx)
             val a = Account("NightLock setup", TYPE)
             am.addAccountExplicitly(a, null, null)
-            am.removeAccountExplicitly(a)
+            removeLeftovers(ctx)
+        }
+
+        /** Removes any NightLock setup account, which would itself block device-owner setup. */
+        fun removeLeftovers(ctx: Context) {
+            val am = AccountManager.get(ctx)
+            am.getAccountsByType(TYPE).forEach { am.removeAccountExplicitly(it) }
         }
     }
 }

@@ -56,6 +56,11 @@ User UserInfo{0:Owner:c13}:
             ShizukuSetup.parseAccounts(d))
     }
 
+    @Test fun redactHidesNamesAndEmails() {
+        val r = ShizukuSetup.redact("Account {name=someone@gmail.com, type=com.google}\nuser a.b@example.co.il said hi")
+        assertEquals("Account {name=…, type=com.google}\nuser …@… said hi", r)
+    }
+
     @Test fun noAccounts() {
         assertEquals(emptyList<ShizukuSetup.FoundAccount>(),
             ShizukuSetup.parseAccounts("User UserInfo{0:Owner:c13}:\n  Accounts: 0\n"))

@@ -47,7 +47,10 @@ object ShizukuSetup {
      * force a refresh with [RefreshAuthenticatorService.nudge] and try again for a little while.
      */
     fun setDeviceOwner(ctx: Context): Pair<Int, String> {
-        fun attempt() = exec("dpm", "set-device-owner", "${ctx.packageName}/.AdminReceiver")
+        fun attempt(): Pair<Int, String> {
+            runCatching { RefreshAuthenticatorService.removeLeftovers(ctx) }
+            return exec("dpm", "set-device-owner", "${ctx.packageName}/.AdminReceiver")
+        }
         fun accountsProblem(r: Pair<Int, String>) = r.first != 0 && r.second.contains("account", true)
         // After the cache is refreshed, a remaining account shows up as a bare "Can't set package".
         fun blocked(r: Pair<Int, String>) = accountsProblem(r) || (r.first != 0 && r.second.contains("Can't set package"))
@@ -60,14 +63,14 @@ object ShizukuSetup {
         }
         if (!blocked(r)) return r
         // Say which accounts Android still counts, measured now (before anything paused is turned back on).
-        val still = runCatching { accounts().filter { it.type != RefreshAuthenticatorService.TYPE } }.getOrNull()
+        val still = runCatching { accounts() }.getOrNull()
         return r.first to STILL_VISIBLE + (still?.let(::describe) ?: "couldn't list them")
     }
 
     const val STILL_VISIBLE = "Android still counts these accounts:\n"
 
     fun describe(list: List<FoundAccount>): String =
-        if (list.isEmpty()) "none that NightLock can see (try again, or restart the phone and retry)"
+        if (list.isEmpty()) "none that NightLock can see. Tap Copy details and send them to the developer."
         else list.joinToString("\n") { "• ${it.name} (${it.type}) · app: ${it.pkg ?: "unknown"}" + if (it.userId != 0) " · user ${it.userId}" else "" }
 
     /** Swappable in tests. */
@@ -176,4 +179,39 @@ object ShizukuSetup {
             if (state() == State.READY) Thread { restorePaused(Store(ctx)) }.start()
         }
     }
+
+    /**
+     * A report for debugging activation, with account names hidden: accounts and authenticators per
+     * user, users, disabled apps, and recent DevicePolicyManager / AccountManager log lines.
+     */
+    fun diagnostics(ctx: Context): String = buildString {
+        fun section(title: String, vararg cmd: String) {
+            appendLine("== $title")
+            appendLine(runCatching { exec(*cmd).second }.getOrElse { "failed: $it" }.trim())
+            appendLine()
+        }
+        appendLine("NightLock ${runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()} · " +
+            "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${android.os.Build.MODEL}")
+        appendLine("NightLock setup accounts present: " +
+            runCatching { android.accounts.AccountManager.get(ctx).getAccountsByType(RefreshAuthenticatorService.TYPE).size }.getOrElse { "? $it" })
+        appendLine()
+        section("users", "pm", "list", "users")
+        section("disabled packages", "pm", "list", "packages", "-d")
+        section("device owner", "dpm", "list-owners")
+        appendLine("== dumpsys account (names hidden)")
+        appendLine(runCatching { redact(exec("dumpsys", "account").second) }.getOrElse { "failed: $it" })
+        appendLine()
+        appendLine("== log")
+        appendLine(runCatching {
+            exec("logcat", "-d", "-v", "time", "-t", "3000").second.lineSequence()
+                .filter { l -> listOf("DevicePolicy", "AccountManager", "Accounts", "device owner", "set-device-owner")
+                    .any { l.contains(it, true) } }
+                .toList().takeLast(150).joinToString("\n").let(::redact)
+        }.getOrElse { "failed: $it" })
+    }
+
+    /** Hides account names (emails, phone numbers) in a dump. */
+    fun redact(text: String): String = text
+        .replace(Regex("""name=[^,}]*"""), "name=…")
+        .replace(Regex("""[\w.+-]+@[\w-]+(\.[\w-]+)+"""), "…@…")
 }
