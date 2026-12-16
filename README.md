@@ -83,6 +83,13 @@ or dual-app spaces count too. With Shizuku, NightLock lists every one and can **
 (`pm disable-user`). Nothing is deleted and you stay signed in, and the app is turned back on automatically once
 protection is on.
 
+**Lots of Google accounts?** You don't have to remove them. Tap **Keep** next to them: during activation NightLock
+turns Google Play services off for a few seconds, becomes device owner, and turns it straight back on. Android only
+counts accounts whose app is enabled, and it keeps the accounts of an app that's still installed, so you stay signed
+in. While Play services is off, Android treats those accounts as gone, so Google contacts and calendars are cleared
+and download again, and changes that hadn't synced can be lost. If NightLock is interrupted, it turns Play services
+back on the next time it starts (or use Settings → Apps → Google Play services → Enable).
+
 ### Then configure
 Set bedtime and wake-up, tap the **Home** card to pick your home on the map (drag the map under the pin, search
 an address, or use your location), set the radius, choose the apps, and press **Activate**.

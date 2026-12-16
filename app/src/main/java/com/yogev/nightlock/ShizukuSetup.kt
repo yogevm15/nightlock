@@ -24,7 +24,12 @@ object ShizukuSetup {
     fun requestPermission() = Shizuku.requestPermission(REQ)
 
     /** Runs a shell command as the Shizuku user. Returns exit code + combined output. Call off the main thread. */
-    fun exec(vararg cmd: String): Pair<Int, String> {
+    fun exec(vararg cmd: String): Pair<Int, String> = runner(cmd)
+
+    /** Swappable in tests. */
+    internal var runner: (Array<out String>) -> Pair<Int, String> = ::shizukuExec
+
+    private fun shizukuExec(cmd: Array<out String>): Pair<Int, String> {
         // newProcess is private in API 13 but stable; this is the commonly used way to call it.
         val m = Shizuku::class.java.getDeclaredMethod(
             "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
@@ -42,8 +47,10 @@ object ShizukuSetup {
     /** An account Android still sees, on any user (main, dual apps, second space...). */
     data class FoundAccount(val userId: Int, val userName: String, val name: String, val type: String, val pkg: String?)
 
-    /** Apps whose accounts must be removed in Settings, never by uninstalling the app. */
-    val CORE_PACKAGES = setOf("com.google.android.gms", "android", "com.android.settings", "com.android.phone")
+    const val GMS = "com.google.android.gms"
+
+    /** Apps whose accounts must be removed in Settings. Google Play services is handled by [setDeviceOwnerPausingGoogle]. */
+    val CORE_PACKAGES = setOf("android", "com.android.settings", "com.android.phone")
 
     /** Lists every account on every user, with the app that owns it. Call off the main thread. */
     fun accounts(): List<FoundAccount> = parseAccounts(exec("dumpsys", "account").second)
@@ -82,4 +89,43 @@ object ShizukuSetup {
     fun removeTemporarily(userId: Int, pkg: String) = exec("pm", "disable-user", "--user", "$userId", pkg)
 
     fun restore(userId: Int, pkg: String) = exec("pm", "enable", "--user", "$userId", pkg)
+
+    /**
+     * Activates with Google accounts in place: turns Google Play services off on [users] (which hides
+     * its accounts from Android's check without deleting them, since the app stays installed), runs
+     * set-device-owner, and always turns it back on. If NightLock dies midway, [Store.gmsOff] makes
+     * [restoreGoogle] run on the next start.
+     */
+    fun setDeviceOwnerPausingGoogle(ctx: Context, store: Store, users: Set<Int>): Pair<Int, String> {
+        store.gmsOff = store.gmsOff + users
+        try {
+            for (u in users) {
+                val r = exec("pm", "disable-user", "--user", "$u", GMS)
+                if (r.first != 0) return r.first to "Couldn't turn off Google Play services: ${r.second}"
+            }
+            // AccountManager drops the authenticator after the package-changed broadcast; wait for it.
+            val deadline = System.currentTimeMillis() + 30_000
+            while (exec("dumpsys", "account").second.contains("ComponentInfo{$GMS/") &&
+                System.currentTimeMillis() < deadline) Thread.sleep(500)
+            return setDeviceOwner(ctx)
+        } finally {
+            restoreGoogle(store)
+        }
+    }
+
+    /** Turns Google Play services back on wherever NightLock turned it off. Returns true when nothing is left. */
+    fun restoreGoogle(store: Store): Boolean {
+        store.gmsOff = store.gmsOff.filter { u ->
+            runCatching { exec("pm", "enable", "--user", "$u", GMS).first != 0 }.getOrDefault(true)
+        }.toSet()
+        return store.gmsOff.isEmpty()
+    }
+
+    /** On app start: if a previous activation was interrupted, turn Google Play services back on once Shizuku is up. */
+    fun restoreGoogleWhenPossible(ctx: Context) {
+        if (Store(ctx).gmsOff.isEmpty()) return
+        Shizuku.addBinderReceivedListenerSticky {
+            if (state() == State.READY) Thread { restoreGoogle(Store(ctx)) }.start()
+        }
+    }
 }

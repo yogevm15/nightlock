@@ -517,12 +517,19 @@ private fun MaximumSetup(onDone: () -> Unit) {
     var accountsBlocking by remember { mutableStateOf(false) }
     val cmd = "adb shell dpm set-device-owner ${ctx.packageName}/.AdminReceiver"
 
-    fun activate() {
+    /** [googleUsers]: users on which to turn Google Play services off for the few seconds activation takes. */
+    fun activate(googleUsers: Set<Int> = emptySet()) {
         busy = true; error = null
         Thread {
-            val (code, out) = try { ShizukuSetup.setDeviceOwner(ctx) } catch (e: Exception) { -1 to e.toString() }
+            val (code, out) = try {
+                if (googleUsers.isEmpty()) ShizukuSetup.setDeviceOwner(ctx)
+                else ShizukuSetup.setDeviceOwnerPausingGoogle(ctx, Store(ctx), googleUsers)
+            } catch (e: Exception) { -1 to e.toString() }
+            val googleLeftOff = Store(ctx).gmsOff.isNotEmpty()
             scope.launch {
                 busy = false
+                if (googleLeftOff) Toast.makeText(ctx, "Couldn't turn Google Play services back on yet. " +
+                    "NightLock retries when it opens; or Settings → Apps → Google Play services → Enable.", Toast.LENGTH_LONG).show()
                 if (Policy.isOwner(ctx)) {
                     Policy.applyBaseline(ctx); EnforcerService.start(ctx)
                     // Turn back on any apps turned off to clear hidden accounts.
@@ -626,7 +633,7 @@ private fun MaximumSetup(onDone: () -> Unit) {
             }
             if ((accountsBlocking || Store(ctx).tempRemoved.isNotEmpty()) && shizuku == ShizukuSetup.State.READY) {
                 Spacer(Modifier.height(12.dp))
-                HiddenAccounts(onRetry = ::activate)
+                HiddenAccounts(busy = busy, onRetry = { activate(it) })
             }
         }
         Step(3, "Add your accounts back", "Do this after protection shows as on. A work profile can't be added back in this mode.", content = null)
@@ -648,7 +655,7 @@ internal fun restoreTempRemoved(store: Store): Set<String> {
 }
 
 @Composable
-private fun HiddenAccounts(onRetry: () -> Unit) {
+private fun HiddenAccounts(busy: Boolean, onRetry: (googleUsers: Set<Int>) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { Store(ctx) }
@@ -656,6 +663,8 @@ private fun HiddenAccounts(onRetry: () -> Unit) {
     var removed by remember { mutableStateOf(store.tempRemoved) }
     var working by remember { mutableStateOf<String?>(null) }
     var scanError by remember { mutableStateOf<String?>(null) }
+    var pauseGoogle by remember { mutableStateOf(false) }
+    var confirmGoogle by remember { mutableStateOf(false) }
 
     fun scan() {
         accounts = null; scanError = null
@@ -665,6 +674,24 @@ private fun HiddenAccounts(onRetry: () -> Unit) {
         }.start()
     }
     LaunchedEffect(Unit) { scan() }
+
+    if (confirmGoogle) AlertDialog(
+        onDismissRequest = { confirmGoogle = false },
+        title = { Text("Keep Google accounts?") },
+        text = {
+            Text(
+                "When you tap Activate protection, NightLock turns Google Play services off for a few seconds, " +
+                    "becomes device owner, and turns it straight back on. Your Google accounts stay signed in.\n\n" +
+                    "While it's off, Android treats the Google accounts as gone, so contacts and calendars from " +
+                    "Google are cleared and download again afterwards. Changes that haven't synced yet can be lost. " +
+                    "Google apps may show errors for a moment.\n\n" +
+                    "If anything goes wrong, NightLock turns Play services back on next time it opens. You can also " +
+                    "do it in Settings → Apps → Google Play services → Enable."
+            )
+        },
+        confirmButton = { Button(onClick = { pauseGoogle = true; confirmGoogle = false }) { Text("Keep accounts") } },
+        dismissButton = { TextButton(onClick = { confirmGoogle = false }) { Text("Cancel") } },
+    )
 
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -680,13 +707,16 @@ private fun HiddenAccounts(onRetry: () -> Unit) {
                 list == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 scanError != null -> Text("Couldn't list accounts: $scanError", color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall)
-                list.isEmpty() -> Text("No accounts left. Tap Activate protection again.",
+                list.all { pauseGoogle && it.pkg == ShizukuSetup.GMS } -> Text(
+                    if (list.isEmpty()) "No accounts left. Tap Activate protection again."
+                    else "Only Google accounts left, and they're handled. Tap Activate protection.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
             }
             list.orEmpty().groupBy { it.userId to it.pkg }.forEach { (key, accs) ->
                 val (userId, pkg) = key
                 val label = remember(pkg) { pkg?.let { com.yogev.nightlock.ui.Apps.label(ctx, it) } ?: "Unknown app" }
                 val core = pkg == null || pkg in ShizukuSetup.CORE_PACKAGES
+                val google = pkg == ShizukuSetup.GMS
                 ListItem(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     leadingContent = { com.yogev.nightlock.ui.AppIcon(pkg) },
@@ -695,12 +725,17 @@ private fun HiddenAccounts(onRetry: () -> Unit) {
                             accs.joinToString("\n") { it.name } +
                                 (if (userId != 0) "\nIn another space: ${accs.first().userName.ifBlank { "user $userId" }}" else "") +
                                 (if (core) "\nRemove it in Settings → Accounts" +
-                                    (if (userId != 0) " inside that space" else "") else ""),
+                                    (if (userId != 0) " inside that space" else "") else "") +
+                                (if (google && pauseGoogle) "\n✓ Kept. Google Play services is turned off for a few seconds while activating."
+                                    else if (google) "\nYou can keep these: tap Keep." else ""),
                         )
                     },
                     trailingContent = {
                         if (working == "$userId:$pkg") CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else if (core) TextButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_SYNC_SETTINGS)) }) {
+                        else if (google) {
+                            if (pauseGoogle) TextButton(onClick = { pauseGoogle = false }) { Text("Undo") }
+                            else TextButton(onClick = { confirmGoogle = true }) { Text("Keep") }
+                        } else if (core) TextButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_SYNC_SETTINGS)) }) {
                             Text("Settings")
                         } else TextButton(onClick = {
                             working = "$userId:$pkg"
@@ -733,7 +768,13 @@ private fun HiddenAccounts(onRetry: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = ::scan) { Text("Scan again") }
-                if (list != null && list.isEmpty()) Button(onClick = onRetry) { Text("Activate protection") }
+                if (list != null && list.all { pauseGoogle && it.pkg == ShizukuSetup.GMS }) Button(
+                    enabled = !busy,
+                    onClick = { onRetry(list.filter { it.pkg == ShizukuSetup.GMS }.map { it.userId }.toSet()) },
+                ) {
+                    if (busy) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
+                    Text("Activate protection")
+                }
             }
         }
     }
