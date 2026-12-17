@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Know when a call rings during a lock, to bring up the call screen (lock-task mode hides it). -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <!-- On-time lock start and end even in deep sleep (otherwise alarms can be ~15 min late). -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />

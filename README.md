@@ -5,9 +5,11 @@ Locks your Android phone during a night window you choose, **but only when GPS s
 Once a lock starts it lasts until wake-up. There's no unlock button, and NightLock blocks the usual ways around it.
 
 You decide what still works at night:
-- **Allow only these:** everything is locked except a few apps. By default that's just the phone app, so you can
-  still make emergency calls and answer calls.
+- **Allow only these:** everything is locked except a few apps. By default that's just the phone app.
 - **Block these:** the phone works normally, except for the apps you list.
+
+**Calls always work.** Whatever you choose, you can answer calls and make emergency calls during every lock
+(the phone app can't be blocked), and your PIN lock screen stays on.
 
 Download the APK from [Releases](https://github.com/yogevm15/nightlock/releases).
 
@@ -29,6 +31,7 @@ Download the APK from [Releases](https://github.com/yogevm15/nightlock/releases)
 | Uninstall | Device admin; NightLock's own Settings pages are blocked until removal's cool-down passes | Blocked by Android |
 | Location off at night | Counts as "home" (fails closed) | Can't be turned off |
 | Clock changes | Other apps are blocked while automatic date & time is off | Can't be changed |
+| Blocked apps' notifications | Still shown with a block list (you can read and reply from the shade) | Hidden |
 | Known bypass | Safe mode, factory reset | None |
 
 To switch modes, use **Remove NightLock** (it waits for the cool-down), then set up the other mode.
@@ -37,7 +40,7 @@ To switch modes, use **Remove NightLock** (it waits for the cool-down), then set
 - A foreground service checks GPS and the clock every 30 s. Alarms bring it back if Android kills it.
 - **Places:** home, plus any others you add (each with its own name and radius). In the night window and inside
   any of them, the phone locks until wake-up. The lock screen shows the clock,
-  how long is left, and the apps you allowed (plus an emergency call button if the phone app is allowed).
+  how long is left, the apps you allowed, an emergency call button, and **Return to call** during a call.
 - **Unlock when I leave home** (on by default): a fresh GPS fix outside every place ends the lock. There's a margin
   of at least 50 m so GPS drift indoors doesn't end it. If you come back before wake-up, it locks again.
   Fake (mock) GPS locations are ignored.
@@ -47,6 +50,7 @@ To switch modes, use **Remove NightLock** (it waits for the cool-down), then set
   location can't be switched off, the date, time and time zone stay automatic, safe mode and factory reset are
   blocked, and NightLock can't be uninstalled or force-stopped. USB debugging and file transfer are off during a lock.
 - **Standard mode:** NightLock watches which app is in front and sends anything not allowed back to the lock screen.
+  A blocked app's picture-in-picture window is closed, and split screen with a blocked app ends.
   Device admin stops a plain uninstall, and NightLock's own pages in Settings are blocked while it's protecting you.
 
 ## Cool-down (anti-cheat)
@@ -118,11 +122,13 @@ Install a newer APK signed with the **same key** (`release.jks`, not in git) dur
 ### End-to-end test on an emulator
 `e2e/run.sh` runs real nights on an Android emulator: it sets the night to start now and end two minutes later,
 moves the emulator's GPS, and checks what the phone does. It checks pinning, the home app, the status bar, the PIN
-lock screen, block-list suspension, leaving home, and reboots during and after a lock. Every scenario ends by
+lock screen, block-list suspension, leaving home, reboots during and after a lock, incoming calls, and blocked apps
+in picture-in-picture or split screen (with a small stand-in app, `e2e/pipapp`). Every scenario ends by
 checking that the phone is **fully usable** again. Run it before every release:
 ```
 ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell dpm set-device-owner com.yogev.nightlock/.AdminReceiver   # emulator without accounts
+./gradlew -p e2e/pipapp assembleDebug && adb install -r e2e/pipapp/build/outputs/apk/debug/pipapp-debug.apk
 e2e/run.sh
 ```
 Debug builds include a test hook receiver and keep adb on during a lock, so the test can watch from outside.

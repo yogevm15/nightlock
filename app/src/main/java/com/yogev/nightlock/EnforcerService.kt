@@ -28,6 +28,10 @@ class EnforcerService : Service(), LocationListener {
         }
     }
     private var listening = false
+    /** A call rings during a Maximum-mode lock: lock-task mode hides the call notification, so show the call screen. */
+    private val callListener = android.media.AudioManager.OnModeChangedListener { _ ->
+        if (Policy.inCall(this) && Enforcer.isLocked(this) && Policy.isOwner(this)) Policy.showCallScreen(this)
+    }
     private var started = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,6 +58,8 @@ class EnforcerService : Service(), LocationListener {
             return
         }
         started = true
+        try { getSystemService(android.media.AudioManager::class.java)?.addOnModeChangedListener(mainExecutor, callListener) }
+        catch (e: Exception) { Log.w("NightLock", "can't watch calls", e) }
         startLocation()
         handler.post(loop)
     }
@@ -87,6 +93,7 @@ class EnforcerService : Service(), LocationListener {
     override fun onDestroy() {
         handler.removeCallbacks(loop)
         getSystemService(LocationManager::class.java)?.removeUpdates(this)
+        try { getSystemService(android.media.AudioManager::class.java)?.removeOnModeChangedListener(callListener) } catch (_: Exception) {}
         super.onDestroy()
     }
 

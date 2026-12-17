@@ -166,17 +166,22 @@ object Schedule {
         else m >= s.startMin || m < s.endMin
     }
 
-    /** Next epoch ms (strictly after [now]) at which the clock reads [minute]. */
+    /**
+     * Next epoch ms (strictly after [now]) at which the clock reads [minute]. If that time is skipped by a
+     * daylight-saving jump, it's the moment of the jump (the first instant the clock is past [minute]).
+     */
     fun nextAt(now: Long, minute: Int): Long {
-        val c = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, minute / 60)
-            set(Calendar.MINUTE, minute % 60)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+        val zone = java.time.ZoneId.systemDefault()
+        val time = java.time.LocalTime.of(minute / 60, minute % 60)
+        var date = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        while (true) {
+            val wall = java.time.LocalDateTime.of(date, time)
+            val tr = zone.rules.getTransition(wall)
+            val at = if (tr != null && tr.isGap) tr.instant.toEpochMilli()
+                     else wall.atZone(zone).toInstant().toEpochMilli()
+            if (at > now) return at
+            date = date.plusDays(1)
         }
-        if (c.timeInMillis <= now) c.add(Calendar.DAY_OF_MONTH, 1)
-        return c.timeInMillis
     }
 
     fun fmt(minute: Int) = "%02d:%02d".format(minute / 60, minute % 60)

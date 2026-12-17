@@ -132,8 +132,10 @@ fun AppsCard(
         else (active.blockedApps - draft.blockedApps).map { Apps.resolve(ctx, it) }.sortedBy { it.label.lowercase() }
     }
     val dialer = remember { Policy.dialerPackage(ctx) }
+    val callPkgs = remember { Policy.callPackages(ctx).toSet() }
     fun has(set: Set<String>) = Settings.DIALER in set || (dialer != null && dialer in set)
-    val phoneUnavailable = if (block) has(draft.blockedApps) else !has(draft.allowedApps)
+    // Calls always work; without the phone app on the lock screen you can still answer and make emergency calls.
+    val phoneHidden = !block && !has(draft.allowedApps)
     fun later(t: String) = if (cooldownApplies) "$t after the cool-down once saved" else null
 
     ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
@@ -179,6 +181,7 @@ fun AppsCard(
                 val activeSet = if (block) active.blockedApps else active.allowedApps
                 val pendingSet = pending?.let { if (block) it.blockedApps else it.allowedApps }
                 val status = when {
+                    block && (e.id == Settings.DIALER || e.pkg in callPkgs) -> "Not blocked: calls always work"
                     block && e.pkg != null && e.pkg in unsuspendable ->
                         "Android doesn't allow blocking this app in Maximum mode"
                     e.id in activeSet && block == active.blockMode -> e.note
@@ -213,20 +216,13 @@ fun AppsCard(
                     },
                 ) { Text(e.label, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            if (phoneUnavailable) {
-                Spacer(Modifier.height(8.dp))
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Warning, null, tint = MaterialTheme.colorScheme.onErrorContainer)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            "With the phone app " + (if (block) "blocked" else "not allowed") +
-                                ", you can't make calls (even emergency calls) or answer them during a lock.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (phoneHidden) "Calls always work: you can still answer calls and make emergency calls, " +
+                    "the phone app just isn't on the lock screen."
+                else "Calls always work during a lock, whatever you choose here.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = { adding = true }) {
                 Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
@@ -237,7 +233,8 @@ fun AppsCard(
 
     if (adding) AppPickerSheet(
         title = if (block) "Block an app" else "Allow an app",
-        exclude = ids + listOfNotNull(dialer.takeIf { Settings.DIALER in ids }),
+        // The phone app can't be blocked (calls always work).
+        exclude = ids + listOfNotNull(dialer.takeIf { Settings.DIALER in ids }) + (if (block) callPkgs + Settings.DIALER else emptySet()),
         onDismiss = { adding = false },
     ) { id ->
         onChange(if (block) draft.copy(blockedApps = draft.blockedApps + id) else draft.copy(allowedApps = draft.allowedApps + id))

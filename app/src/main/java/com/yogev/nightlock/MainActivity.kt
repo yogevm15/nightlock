@@ -239,7 +239,7 @@ internal fun MainScreen() {
                             modifier = Modifier.weight(1f),
                         )
                         if (s.configured) TextButton(onClick = { draft = baseline }) { Text("Discard") }
-                        Button(onClick = {
+                        Button(enabled = draft.startMin != draft.endMin, onClick = {
                             val until = locksNow()
                             when {
                                 until != null -> confirmLockNow = until

@@ -61,6 +61,7 @@ object Policy {
             Manifest.permission.ACCESS_BACKGROUND_LOCATION,
         )
         if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+        perms += Manifest.permission.READ_PHONE_STATE // to bring up the call screen during a lock
         perms.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }.forEach { p ->
             safe(p) { dpm.setPermissionGrantState(a, ctx.packageName, p, DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED) }
         }
@@ -86,7 +87,8 @@ object Policy {
         }
         // Allow list: our app + the excluded apps the user chose, pinned with lock-task mode.
         unsuspendAll(ctx)
-        val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings)
+        // Calls always work: the phone app (and the in-call / emergency dialer screens) may always run pinned.
+        val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings) + callPackages(ctx)
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, pkgs.distinct().toTypedArray()) }
         // HOME goes back to the lock screen (it is the launcher during a lock). No recents,
         // notifications or power menu. SYSTEM_INFO keeps the clock and battery. KEYGUARD keeps the phone's
@@ -115,9 +117,45 @@ object Policy {
         s.allowedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
             .filter { it != ctx.packageName }.distinct()
 
-    fun blockedPackages(ctx: Context, s: Settings): List<String> =
-        s.blockedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
-            .filter { it != ctx.packageName }.distinct()
+    /** Never includes the phone app: calls must always work. */
+    fun blockedPackages(ctx: Context, s: Settings): List<String> {
+        val calls = callPackages(ctx)
+        return s.blockedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
+            .filter { it != ctx.packageName && it !in calls }.distinct()
+    }
+
+    /**
+     * Apps that must work during every lock so you can answer calls and make emergency calls:
+     * the default phone app, plus the system telephony packages that show the emergency dialer.
+     */
+    fun callPackages(ctx: Context): List<String> {
+        val pm = ctx.packageManager
+        return (listOfNotNull(dialerPackage(ctx)) + listOf("com.android.phone", "com.android.server.telecom"))
+            .filter { p -> try { pm.getApplicationInfo(p, 0); true } catch (_: Exception) { false } }
+            .distinct()
+    }
+
+    /** Ringing or in a call (no permission needed). */
+    fun inCall(ctx: Context): Boolean {
+        val mode = ctx.getSystemService(android.media.AudioManager::class.java)?.mode ?: return false
+        return mode == android.media.AudioManager.MODE_RINGTONE || mode == android.media.AudioManager.MODE_IN_CALL ||
+            mode == android.media.AudioManager.MODE_CALL_SCREENING || mode == android.media.AudioManager.MODE_CALL_REDIRECT
+    }
+
+    /** During a call in a Maximum-mode lock nothing else can show the call screen (no status bar), so bring it up. */
+    fun showCallScreen(ctx: Context) {
+        val tm = ctx.getSystemService(TelecomManager::class.java) ?: return
+        try {
+            tm.showInCallScreen(false)
+        } catch (e: SecurityException) {
+            // No phone permission (Standard mode): open the phone app, which offers "return to call".
+            dialerPackage(ctx)?.let { p ->
+                ctx.packageManager.getLaunchIntentForPackage(p)?.let {
+                    try { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
 
     private fun unsuspendAll(ctx: Context) {
         val st = Store(ctx)

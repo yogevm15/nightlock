@@ -3,6 +3,7 @@
 #
 #   ./gradlew assembleDebug
 #   adb install -r app/build/outputs/apk/debug/app-debug.apk
+#   ./gradlew -p e2e/pipapp assembleDebug && adb install -r e2e/pipapp/build/outputs/apk/debug/pipapp-debug.apk
 #   e2e/run.sh [scenario ...]        # default: all scenarios
 #
 # Needs: one emulator (x86_64 google_apis image) with NO accounts, so NightLock can become device owner.
@@ -35,9 +36,11 @@ hook() { a "am broadcast -a $PKG.TEST -p $PKG $(printf "'%s' " "$@")" | sed -n '
 gps() { adb emu geo fix "$2" "$1" >/dev/null; }   # gps LAT LON
 minute_now() { local t; t=$(a date +%H:%M); echo $(( 10#${t%:*} * 60 + 10#${t#*:} )); }
 
+# Extra knobs via env: PLACES (json list), UNLOCK_ON_LEAVE (true/false).
 settings_json() { # settings_json START END [blockMode] [allowed json] [blocked json]
   local block=${3:-false} allowed=${4:-'["@dialer"]'} blocked=${5:-'[]'}
-  echo "{\"startMin\":$1,\"endMin\":$2,\"places\":[{\"name\":\"Home\",\"lat\":$HOME_LAT,\"lon\":$HOME_LON,\"radiusM\":150}],\"cooldownHours\":0,\"unlockOnLeave\":true,\"allowedApps\":$allowed,\"blockMode\":$block,\"blockedApps\":$blocked}"
+  local places=${PLACES:-"[{\"name\":\"Home\",\"lat\":$HOME_LAT,\"lon\":$HOME_LON,\"radiusM\":150}]"}
+  echo "{\"startMin\":$1,\"endMin\":$2,\"places\":$places,\"cooldownHours\":0,\"unlockOnLeave\":${UNLOCK_ON_LEAVE:-true},\"allowedApps\":$allowed,\"blockMode\":$block,\"blockedApps\":$blocked}"
 }
 
 # ---- observations --------------------------------------------------------------------------
@@ -56,6 +59,8 @@ wait_for() { # wait_for SECONDS command... -> 0 if the command succeeded in time
   return 1
 }
 is_locked() { [ "$(locked_state)" = true ]; }
+# Read-only (no tick): for checking what the app did on its own, e.g. in deep sleep.
+peek_locked() { [ "$(hook | sed -n 's/^locked=\([a-z]*\).*/\1/p')" = "$1" ]; }
 is_unlocked() { [ "$(locked_state)" = false ]; }
 lock_task_on() { [ "$(lock_task)" = LOCKED ]; }
 lock_task_off() { [ "$(lock_task)" = NONE ]; }
@@ -72,6 +77,14 @@ unlock_screen() { # wake + enter the PIN
 
 SHOTS=${SHOTS:-/tmp/nightlock-e2e}
 shot() { mkdir -p "$SHOTS"; adb exec-out screencap -p > "$SHOTS/$CUR-$1.png"; }
+
+# Tap the on-screen element whose text is exactly $1 (via a UI dump), like a finger would.
+tap_text() {
+  a uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  local b; b=$(a cat /sdcard/ui.xml | tr '>' '\n' | grep -m1 -E "(text|content-desc)=\"$1\"" | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')
+  [ -n "$b" ] || return 1
+  set -- $b; a input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 2
+}
 
 go_home() { a input keyevent KEYCODE_HOME; sleep 2; }
 
@@ -231,6 +244,24 @@ sc_switch_block_to_allow_next_night() {
 }
 
 # Standard mode: no device owner; the accessibility guard sends other apps back to the lock screen.
+to_standard() {
+  a settings put global auto_time 1; a settings put global auto_time_zone 1
+  hook --ez remove true >/dev/null; sleep 2
+  a settings put global auto_time 1; a settings put global auto_time_zone 1
+  a dpm set-active-admin $PKG/.AdminReceiver >/dev/null
+  a pm grant $PKG android.permission.ACCESS_FINE_LOCATION
+  a pm grant $PKG android.permission.ACCESS_BACKGROUND_LOCATION
+  a settings put secure enabled_accessibility_services $PKG/.GuardService
+  a settings put secure accessibility_enabled 1
+  sleep 5
+}
+back_to_maximum() {
+  a settings put secure enabled_accessibility_services '""'
+  hook --ez removeAdmin true >/dev/null
+  sleep 3
+  a dpm set-device-owner $PKG/.AdminReceiver >/dev/null
+  sleep 2
+}
 sc_standard() {
   a settings put global auto_time 1; a settings put global auto_time_zone 1
   hook --ez remove true >/dev/null; sleep 2
@@ -264,6 +295,376 @@ sc_standard() {
   a dpm set-device-owner $PKG/.AdminReceiver >/dev/null
 }
 
+DIALER=com.google.android.dialer
+top_is_dialer() { top_activity | grep -q "$DIALER"; }
+top_is_chrome() { top_activity | grep -q com.android.chrome; }
+
+# An allowed app (the phone app) opened from the lock screen; the night ends while you're in it.
+sc_allowed_app_at_end() {
+  start_night
+  check "locks" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  unlock_screen
+  a monkey -p $DIALER -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 3
+  check "allowed phone app opens during the lock ($(top_activity))" wait_for 10 top_is_dialer
+  check "still pinned inside the allowed app" lock_task_on
+  a am start -a android.settings.SETTINGS >/dev/null 2>&1; sleep 2
+  check "Settings still can't be opened from the allowed app" eval '! top_activity | grep -q settings'
+  go_home
+  check "HOME from the allowed app returns to the lock screen" wait_for 10 top_is_lock
+  a monkey -p $DIALER -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 3
+  wait_night_over
+  assert_fully_usable
+}
+
+# Incoming call during a lock: must ring through and be answerable, with or without the phone app allowed.
+call_active() { a dumpsys telecom | grep -E "^\s*Call id=|state" | grep -qE "state=ACTIVE|state:ACTIVE| ACTIVE"; }
+call_check() { # call_check [screen_off]
+  [ "${1:-}" = screen_off ] && { a input keyevent KEYCODE_SLEEP; sleep 2; }
+  adb emu gsm call 5551234 >/dev/null; sleep 6
+  shot incoming-call
+  check "incoming call screen shows ($(top_activity))" wait_for 15 top_is_dialer
+  # Answer it the way a person does: on the call screen (headset button = answer).
+  a input keyevent KEYCODE_HEADSETHOOK; sleep 3
+  check "call answered and active" wait_for 10 call_active
+  adb emu gsm cancel 5551234 >/dev/null; sleep 4
+}
+sc_return_to_call() {
+  local LOCK_MIN=4
+  start_night false '[]'
+  check "locks" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  adb emu gsm call 5551234 >/dev/null; sleep 6
+  a input keyevent KEYCODE_HEADSETHOOK; sleep 3
+  check "call active" wait_for 10 call_active
+  go_home
+  check "HOME during a call shows the lock screen" wait_for 10 top_is_lock
+  check "lock screen offers Return to call" wait_for 10 tap_text "Return to call"
+  check "back on the call screen ($(top_activity))" wait_for 10 top_is_dialer
+  adb emu gsm cancel 5551234 >/dev/null; sleep 4
+  check "lock screen after hanging up" wait_for 15 top_is_lock
+  wait_night_over
+  assert_fully_usable
+}
+
+sc_incoming_call_screen_off() {
+  local LOCK_MIN=4
+  start_night
+  check "locks" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  call_check screen_off
+  wait_night_over
+  assert_fully_usable
+}
+sc_incoming_call() {
+  local LOCK_MIN=4
+  start_night
+  check "locks" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  call_check
+  check "back on the lock screen after the call" wait_for 15 top_is_lock
+  check "still pinned after the call" lock_task_on
+  wait_night_over
+  assert_fully_usable
+}
+sc_incoming_call_no_phone_app() {
+  local LOCK_MIN=4
+  start_night false '[]'
+  check "locks with nothing allowed" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  call_check
+  wait_night_over
+  assert_fully_usable
+}
+sc_incoming_call_block_list() {
+  local LOCK_MIN=4
+  start_night true '["@dialer"]' '["@dialer","com.android.chrome"]'
+  check "locks" wait_for 90 is_locked
+  sleep 5
+  check "the phone app is never suspended (calls must work)" eval "! suspended $DIALER"
+  call_check
+  wait_night_over
+  assert_fully_usable
+}
+
+# App update in the middle of a lock (adb install -r): the lock must survive the restart.
+sc_update_mid_lock() {
+  start_night
+  check "locks" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  adb install -r ${APK:-/root/nl.apk} >/dev/null 2>&1
+  check "still locked after an update" wait_for 60 is_locked
+  check "pinned again after an update ($(top_activity))" wait_for 60 lock_task_on
+  check "lock screen in front after an update" wait_for 30 top_is_lock
+  wait_night_over
+  assert_fully_usable
+}
+
+# Android kills the app process (low memory) mid-lock.
+sc_killed_mid_lock() {
+  start_night
+  check "locks" wait_for 90 is_locked
+  wait_for 20 lock_task_on
+  a su 0 kill -9 "$(a pidof $PKG)"; sleep 3
+  go_home
+  check "lock screen back after the process died ($(top_activity))" wait_for 60 top_is_lock
+  check "pinned again" wait_for 60 lock_task_on
+  wait_night_over
+  assert_fully_usable
+}
+
+# Locks at the second place, not just home.
+sc_second_place() {
+  local LOCK_MIN=6
+  PLACES="[{\"name\":\"Home\",\"lat\":$AWAY_LAT,\"lon\":$AWAY_LON,\"radiusM\":150},{\"name\":\"Mom\",\"lat\":$HOME_LAT,\"lon\":$HOME_LON,\"radiusM\":150}]" \
+    start_night
+  check "locks at the second place" wait_for 90 is_locked
+  gps 32.2053 34.7818   # far from both
+  check "leaving both places ends it" wait_for 90 is_unlocked
+  gps $AWAY_LAT $AWAY_LON   # arrive at the first place
+  check "arriving at the other place locks again" wait_for 90 is_locked
+  wait_night_over
+  assert_fully_usable
+}
+
+# "Unlock when I leave home" off: leaving doesn't end the lock.
+sc_no_unlock_on_leave() {
+  local LOCK_MIN=4
+  UNLOCK_ON_LEAVE=false start_night
+  check "locks" wait_for 90 is_locked
+  gps $AWAY_LAT $AWAY_LON
+  sleep 75
+  check "leaving does NOT end the lock when that option is off" is_locked
+  wait_night_over
+  assert_fully_usable
+}
+
+# Deep sleep (Doze): screen off, unplugged, forced idle. The lock must still start and, above all, end.
+sc_doze() {
+  local now start end; now=$(minute_now); start=$(( (now + 2) % 1440 )); end=$(( (start + 2) % 1440 ))
+  gps $HOME_LAT $HOME_LON
+  hook --es settings "$(settings_json $start $end)" --ez configured true --ez start true >/dev/null
+  sleep 3; gps $HOME_LAT $HOME_LON
+  a dumpsys battery unplug; a input keyevent KEYCODE_SLEEP; sleep 2
+  a dumpsys deviceidle force-idle >/dev/null
+  log "idle: $(a dumpsys deviceidle get deep)"
+  NIGHT_END=$start; wait_night_over   # wait for the start
+  gps $HOME_LAT $HOME_LON
+  check "lock started during deep sleep (by itself)" wait_for 120 peek_locked true
+  a dumpsys deviceidle force-idle >/dev/null
+  NIGHT_END=$end; wait_night_over
+  # Don't wake the phone before checking: the release must have happened in deep sleep.
+  # (The status bar is checked after unlocking: with the screen off the PIN screen itself disables parts of it.)
+  check "released during deep sleep (by itself): unpinned" lock_task_off
+  check "released during deep sleep (by itself): launcher is home" home_is_launcher
+  check "released during deep sleep (by itself): USB restriction cleared" eval '! restriction_on no_usb_file_transfer'
+  a dumpsys deviceidle unforce >/dev/null; a dumpsys battery reset
+  assert_fully_usable
+}
+
+# A stricter change during the lock (block one more app) applies right away.
+sc_stricter_mid_lock() {
+  start_night true '["@dialer"]' '["com.google.android.youtube"]'
+  check "locks" wait_for 90 is_locked
+  sleep 5
+  check "YouTube suspended" suspended com.google.android.youtube
+  check "Chrome not suspended yet" eval "! suspended com.android.chrome"
+  hook --es settings "$(settings_json 0 0 true '["@dialer"]' '["com.google.android.youtube","com.android.chrome"]' | sed "s/\"startMin\":0,\"endMin\":0/\"startMin\":$(( (NIGHT_END - LOCK_MIN + 1440) % 1440 )),\"endMin\":$NIGHT_END/")" --ez tick true >/dev/null
+  sleep 3
+  check "Chrome blocked right away mid-lock" suspended com.android.chrome
+  wait_night_over
+  assert_fully_usable
+}
+
+# Fake GPS (mock provider) far away must not end the lock.
+sc_mock_location() {
+  local LOCK_MIN=5
+  start_night
+  check "locks" wait_for 90 is_locked
+  a appops set com.android.shell android:mock_location allow
+  a cmd location providers add-test-provider gps >/dev/null 2>&1
+  a cmd location providers set-test-provider-enabled gps true >/dev/null 2>&1
+  for i in 1 2 3 4 5 6; do a cmd location providers set-test-provider-location gps --location $AWAY_LAT,$AWAY_LON >/dev/null 2>&1; sleep 12; done
+  check "fake GPS far away does NOT end the lock" is_locked
+  a cmd location providers remove-test-provider gps >/dev/null 2>&1
+  gps $HOME_LAT $HOME_LON
+  wait_night_over
+  assert_fully_usable
+}
+
+sc_standard_incoming_call() {
+  local LOCK_MIN=4
+  to_standard
+  start_night false '[]'
+  check "locks (Standard, nothing allowed)" wait_for 90 is_locked
+  check "lock screen in front" wait_for 20 top_is_lock
+  adb emu gsm call 5551234 >/dev/null; sleep 6
+  shot standard-call
+  # Standard mode: the call arrives as a heads-up notification; tap Answer like a person would.
+  a cmd statusbar expand-notifications; sleep 3   # the guard must leave the shade open during a call
+  check "Answer button visible (shade stays open during a call)" tap_text Answer
+  check "call answered and active" wait_for 10 call_active
+  sleep 3
+  check "call screen stays in front, not bounced to the lock screen ($(top_activity))" wait_for 5 top_is_dialer
+  shot standard-in-call
+  adb emu gsm cancel 5551234 >/dev/null; sleep 4
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  back_to_maximum
+}
+
+sc_standard_block_list() {
+  local LOCK_MIN=3
+  to_standard
+  start_night true '["@dialer"]' '["com.android.chrome"]'
+  check "locks (Standard, block list)" wait_for 90 is_locked
+  unlock_screen; go_home
+  check "launcher usable during a block-list lock" wait_for 10 top_is_launcher
+  a monkey -p com.android.chrome -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 4
+  check "blocked app (Chrome) is sent to the lock screen ($(top_activity))" wait_for 10 top_is_lock
+  a am start -W -a android.settings.SETTINGS >/dev/null; sleep 3
+  check "unblocked app (Settings) works ($(top_activity))" eval 'top_activity | grep -q settings'
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; go_home
+  a monkey -p com.android.chrome -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 4
+  check "Chrome opens after the night ($(top_activity))" wait_for 10 top_is_chrome
+  go_home
+  back_to_maximum
+}
+
+# Standard mode can't stop you turning location off, so "location off" counts as home (fails closed).
+sc_standard_location_off() {
+  local LOCK_MIN=3
+  to_standard
+  start_night
+  check "locks" wait_for 90 is_locked
+  a cmd location set-location-enabled false; sleep 2
+  gps $AWAY_LAT $AWAY_LON
+  sleep 70
+  check "still locked with location off" is_locked
+  a cmd location set-location-enabled true
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  back_to_maximum
+}
+
+sc_standard_reboot_during_lock() {
+  local LOCK_MIN=6
+  to_standard
+  start_night
+  check "locks" wait_for 90 is_locked
+  adb reboot; adb wait-for-device
+  wait_for 180 eval '[ "$(a getprop sys.boot_completed)" = 1 ]'
+  sleep 15; unlock_screen
+  check "still locked after reboot" wait_for 60 is_locked
+  go_home
+  check "lock screen back after reboot (Standard, top: $(top_activity))" wait_for 90 top_is_lock
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; go_home
+  check "launcher after the night" wait_for 15 top_is_launcher
+  back_to_maximum
+}
+
+sc_block_list_reboot() {
+  local LOCK_MIN=6
+  start_night true '["@dialer"]' '["com.android.chrome"]'
+  check "locks" wait_for 90 is_locked
+  sleep 5
+  check "Chrome suspended" suspended com.android.chrome
+  adb reboot; adb wait-for-device
+  wait_for 180 eval '[ "$(a getprop sys.boot_completed)" = 1 ]'
+  sleep 15; unlock_screen
+  check "Chrome still suspended after reboot" wait_for 30 suspended com.android.chrome
+  check "home is the launcher in block mode after reboot" home_is_launcher
+  wait_night_over
+  unlock_screen
+  assert_fully_usable
+}
+
+# A change scheduled for "after the cool-down" comes due in the middle of a lock: it must wait for the lock to end.
+sc_pending_during_lock() {
+  local LOCK_MIN=3
+  start_night
+  check "locks" wait_for 90 is_locked
+  local now_ms; now_ms=$(hook | sed -n 's/.*now=\([0-9]*\).*/\1/p')
+  # Pending: end the night right now (earlier). Due in 20 s, i.e. mid-lock.
+  local m; m=$(minute_now)
+  hook --es pending "$(settings_json $m $m)" --el pendingApplyAt $((now_ms + 20000)) >/dev/null
+  sleep 45
+  check "pending change NOT applied mid-lock" eval 'hook --ez tick true | grep -q "pending=true"'
+  check "still locked" is_locked
+  wait_night_over
+  check "pending change applied after the lock" wait_for 60 eval 'hook --ez tick true | grep -q "pending=false"'
+  assert_fully_usable
+}
+
+# Random taps and swipes all over NightLock's own screens: hunting for crashes.
+sc_monkey() {
+  reset_state
+  adb logcat -c
+  a monkey -p $PKG --pct-syskeys 0 --pct-appswitch 5 --throttle 50 -s ${MONKEY_SEED:-4242} -v ${MONKEY_EVENTS:-3000} >/dev/null 2>&1
+  go_home
+  check "no crash in random UI events" eval '! adb logcat -d | grep -qE "FATAL EXCEPTION"'
+  adb logcat -d | grep -A15 "FATAL EXCEPTION" | head -30
+  # An ANR only counts if NightLock's own code was blocking the main thread (not the emulator's slow renderer).
+  local f; f=$(a su 0 ls -t /data/anr/ 2>/dev/null | head -1)
+  if [ -n "$f" ] && adb logcat -d | grep -q "ANR in $PKG"; then
+    check "no ANR in NightLock code" eval '! a su 0 cat /data/anr/$f | sed -n "/\"main\" prio/,/^\$/p" | grep -q "com.yogev.nightlock"'
+  fi
+  check "still device owner after the monkey" eval "a dpm list-owners | grep -q $PKG"
+}
+
+# Maximum mode's always-on protections (outside a lock too).
+sc_baseline_maximum() {
+  reset_state
+  for r in no_factory_reset no_safe_boot no_config_date_time no_config_location; do
+    check "restriction $r is on" restriction_on $r
+  done
+  check "NightLock can't be uninstalled" eval "! a pm uninstall $PKG | grep -q Success"
+  a cmd location set-location-enabled false; sleep 3; hook --ez tick true >/dev/null; sleep 2
+  check "location can't stay off" eval '[ "$(a settings get secure location_mode)" != 0 ]'
+  check "automatic time is on" eval '[ "$(a settings get global auto_time)" = 1 ]'
+  check "not pinned outside a lock" lock_task_off
+  check "home is the launcher outside a lock" home_is_launcher
+}
+
+# Standard mode: NightLock's own Settings pages are blocked while protected, until removal's cool-down passes.
+sc_standard_settings_guard() {
+  to_standard
+  hook --es settings "$(settings_json 0 0)" --ez configured true --el deactivateAt 0 --ez tick true >/dev/null
+  unlock_screen
+  a am force-stop com.android.settings
+  a am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:$PKG >/dev/null 2>&1; sleep 4
+  check "NightLock's app-info page is blocked ($(top_activity))" eval '! top_activity | grep -q settings'
+  a am start -a android.settings.SETTINGS >/dev/null 2>&1; sleep 3
+  check "the rest of Settings works ($(top_activity))" eval 'top_activity | grep -q settings'
+  go_home
+  a am start -a android.intent.action.DELETE -d package:$PKG >/dev/null 2>&1; sleep 4
+  check "uninstall dialog is blocked ($(top_activity))" eval '! top_activity | grep -qi "packageinstaller\|uninstall"'
+  go_home
+  a am start -n "'com.android.settings/.Settings\$DeviceAdminSettingsActivity'" >/dev/null 2>&1; sleep 4
+  check "device-admin list opens" eval 'top_activity | grep -q DeviceAdminSettings'
+  tap_text NightLock; sleep 4
+  check "NightLock's deactivate page is blocked ($(top_activity))" eval '! top_activity | grep -q DeviceAdminAdd'
+  go_home
+  a am start -a android.settings.ACCESSIBILITY_SETTINGS >/dev/null 2>&1; sleep 4
+  check "Accessibility settings list stays usable ($(top_activity))" eval 'top_activity | grep -q AccessibilitySettings'
+  tap_text NightLock; sleep 3
+  check "accessibility toggle page for NightLock is blocked ($(top_activity))" eval '! top_activity | grep -q settings'
+  go_home
+  a monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 5
+  check "NightLock's own screen is left alone by the guard ($(top_activity))" eval 'top_activity | grep -q "$PKG/.MainActivity"'
+  go_home
+  hook --el deactivateAt 1 >/dev/null   # removal requested and its cool-down is over
+  a am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:$PKG >/dev/null 2>&1; sleep 4
+  check "after the removal cool-down the page opens ($(top_activity))" eval 'top_activity | grep -q settings'
+  go_home
+  hook --el deactivateAt 0 >/dev/null
+  back_to_maximum
+}
+
 sc_removal() {
   hook --ez remove true >/dev/null; sleep 2
   check "no longer device owner" eval "! a dpm list-owners | grep -q $PKG"
@@ -271,11 +672,86 @@ sc_removal() {
   check "can be uninstalled" eval "a pm uninstall $PKG | grep -q Success"
 }
 
+# Picture-in-picture and split screen: a blocked app can be visible without being "in front".
+# Uses the stand-in app from e2e/pipapp (built and installed by the caller, see the header).
+PIPAPP=com.yogev.pipapp
+pip_start() { a am force-stop $PIPAPP; a am start -n $PIPAPP/.Main --ez pip true >/dev/null; sleep 4; }
+pip_visible() { a dumpsys activity activities | grep -q "A=[0-9]*:$PIPAPP.*visible=true.*mode=pinned"; }
+pipapp_visible() { a dumpsys activity activities | grep -q "A=[0-9]*:$PIPAPP.*visible=true"; }
+pipapp_gone() { ! pipapp_visible; }
+split_with_chrome() { # PipTest in the bottom half, Chrome (focused) on top
+  a am force-stop $PIPAPP; a am start -n $PIPAPP/.Main >/dev/null; sleep 3
+  local tid; tid=$(a dumpsys activity activities | sed -n "s/.*Task{[0-9a-f]* #\([0-9]*\) type=standard A=[0-9]*:$PIPAPP.*/\1/p" | head -1)
+  a am start -a android.intent.action.VIEW -d about:blank com.android.chrome >/dev/null; sleep 3
+  a dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage "$tid" 1 >/dev/null; sleep 3
+  a input tap 540 500; sleep 2
+}
+in_split() { a dumpsys accessibility | grep -q TYPE_SPLIT_SCREEN_DIVIDER; }
+need_pipapp() { a pm path $PIPAPP >/dev/null 2>&1 || { fail "install e2e/pipapp first"; return 1; }; }
+
+pip_case() { # pip_case MODE-LABEL [start_night args...]
+  local label=$1; shift
+  pip_start
+  check "PiP window showing before the night" pip_visible
+  start_night "$@"
+  check "locks ($label)" wait_for 90 is_locked
+  check "blocked app's PiP window is gone ($label)" wait_for 10 pipapp_gone
+  a am start -n $PIPAPP/.Main --ez pip true >/dev/null 2>&1; sleep 5
+  check "PiP opened during the lock is gone too ($label)" wait_for 10 pipapp_gone
+  shot "$label"
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; go_home
+  pip_start
+  check "PiP works again after the night ($label)" pip_visible
+  a am force-stop $PIPAPP; go_home
+}
+sc_pip() {
+  need_pipapp || return; local LOCK_MIN=3
+  pip_case "Maximum allow list"
+  pip_case "Maximum block list" true '["@dialer"]' "[\"$PIPAPP\"]"
+}
+sc_standard_pip() {
+  need_pipapp || return; local LOCK_MIN=3
+  to_standard
+  pip_case "Standard allow list"
+  pip_case "Standard block list" true '["@dialer"]' "[\"$PIPAPP\"]"
+  back_to_maximum
+}
+sc_standard_split() {
+  need_pipapp || return; local LOCK_MIN=3
+  to_standard
+  split_with_chrome
+  check "split screen with the blocked app before the night" in_split
+  # Block list: Chrome (focused) is allowed, PipTest in the other half isn't.
+  start_night true '["@dialer"]' "[\"$PIPAPP\"]"
+  check "locks (Standard, split screen)" wait_for 90 is_locked
+  check "blocked app in the other half is gone" wait_for 15 pipapp_gone
+  check "split screen ended ($(top_activity))" wait_for 10 eval '! in_split'
+  shot split
+  # Put it back in split screen during the lock.
+  unlock_screen
+  split_with_chrome
+  check "blocked app can't come back in split screen" wait_for 15 pipapp_gone
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; go_home
+  split_with_chrome
+  check "split screen works after the night" in_split
+  a am force-stop $PIPAPP; a am force-stop com.android.chrome; go_home
+  back_to_maximum
+}
+
 # `source e2e/run.sh` just loads the helpers (for poking around by hand).
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
-ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night standard"
+ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split"
+NEW2="standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey"
+NEW="allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list incoming_call_screen_off standard_incoming_call update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location"
 SCENARIOS=${*:-$ALL}
+[ "$SCENARIOS" = new ] && SCENARIOS=$NEW
+[ "$SCENARIOS" = new2 ] && SCENARIOS=$NEW2
+[ "$SCENARIOS" = new3 ] && SCENARIOS="pip standard_pip standard_split"
 
 a dpm list-owners | grep -q $PKG || { echo "NightLock isn't device owner: adb shell dpm set-device-owner $PKG/.AdminReceiver"; exit 2; }
 a locksettings set-pin $PIN >/dev/null 2>&1 || true

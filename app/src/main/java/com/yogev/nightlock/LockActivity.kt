@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,11 +103,13 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit, onHome:
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val store = remember { Store(ctx) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var inCall by remember { mutableStateOf(Policy.inCall(ctx)) }
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
             if (!Enforcer.isLocked(ctx, now)) { onUnlocked(); break }
-            delay(5_000)
+            inCall = Policy.inCall(ctx)
+            delay(if (inCall) 1_000 else 5_000)
         }
     }
     val until = store.lockedUntil
@@ -192,13 +195,21 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit, onHome:
                 }
                 Spacer(Modifier.height(24.dp))
             }
+            if (inCall) {
+                androidx.compose.material3.Button(onClick = { Policy.showCallScreen(ctx) }) {
+                    Icon(Icons.Filled.Call, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Return to call")
+                }
+                Spacer(Modifier.height(12.dp))
+            }
             if (blockMode) {
                 androidx.compose.material3.Button(onClick = onHome) {
                     Icon(Icons.Filled.Home, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Go to home screen")
                 }
-            } else if (dialer != null && dialer in apps) {
+            } else if (dialer != null) { // calls always work, even when the phone app isn't on the lock screen
                 OutlinedButton(onClick = onEmergency) {
                     Icon(Icons.Filled.Call, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

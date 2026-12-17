@@ -15,7 +15,10 @@ object Enforcer {
     /** A location fix older than this is not trusted to say "you're home". */
     const val FIX_MAX_AGE_MS = 20 * 60 * 1000L
 
-    fun isLocked(ctx: Context, now: Long = System.currentTimeMillis()) = Store(ctx).lockedUntil > now
+    /** Wall clock; tests replace it. */
+    internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    fun isLocked(ctx: Context, now: Long = clock()) = Store(ctx).lockedUntil > now
 
     /** Distance (m) from the last fix to each place's center. */
     fun distances(store: Store, s: Settings): List<Pair<Place, Float>> = s.places.map { p ->
@@ -53,13 +56,19 @@ object Enforcer {
         // Ignore very imprecise fixes (e.g. 2 km cell-tower guesses).
         if (loc.hasAccuracy() && loc.accuracy > 500) return
         val st = Store(ctx)
+        // When the fix was taken, not when we heard about it (a cached last-known fix can be minutes old).
+        val now = clock()
+        val ageMs = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000
+        val fixTime = if (loc.elapsedRealtimeNanos > 0 && ageMs >= 0) now - ageMs else now
+        // GPS, network and fused all report; never let an older fix replace a newer one.
+        if (fixTime < st.lastFixTime && st.lastFixTime <= now) return
         st.lastFixLat = loc.latitude; st.lastFixLon = loc.longitude; st.lastFixAccuracy = if (loc.hasAccuracy()) loc.accuracy else 0f
-        st.lastFixTime = System.currentTimeMillis()
+        st.lastFixTime = fixTime
         tick(ctx)
     }
 
     fun tick(ctx: Context) {
-        val now = System.currentTimeMillis()
+        val now = clock()
         val st = Store(ctx)
         Policy.applyBaseline(ctx)
 
@@ -108,6 +117,8 @@ object Enforcer {
                     catch (_: Exception) {}
                 } else if (fg == null && !s.blockMode) guard.toLockScreen()
                 else if (fg != null && !guard.allowedDuringLock(fg)) guard.toLockScreen()
+                // Blocked apps can also be visible without being in front (picture-in-picture, split screen).
+                guard?.requestSweep()
             }
         } else {
             if (st.lockedUntil != 0L) { st.lockedUntil = 0; Log.i(TAG, "lock over") }

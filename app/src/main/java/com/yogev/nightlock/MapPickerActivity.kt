@@ -135,7 +135,7 @@ private suspend fun searchPlaces(q: String): List<SearchHit> = withContext(Dispa
     val url = URL("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=" + URLEncoder.encode(q, "UTF-8"))
     val c = url.openConnection() as HttpURLConnection
     try {
-        c.setRequestProperty("User-Agent", "NightLock-Android/${BuildConfigLite.VERSION}")
+        c.setRequestProperty("User-Agent", "NightLock-Android/${BuildConfig.VERSION_NAME}")
         c.setRequestProperty("Accept-Language", Locale.getDefault().toLanguageTag())
         c.connectTimeout = 10_000; c.readTimeout = 10_000
         val arr = JSONArray(c.inputStream.bufferedReader().readText())
@@ -146,7 +146,6 @@ private suspend fun searchPlaces(q: String): List<SearchHit> = withContext(Dispa
     } finally { c.disconnect() }
 }
 
-private object BuildConfigLite { const val VERSION = "2.8" }
 
 @SuppressLint("MissingPermission")
 private fun lastKnown(ctx: Context): LatLng? {
