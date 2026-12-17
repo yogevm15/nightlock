@@ -5,6 +5,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.IntentFilter
 import android.os.Build
 import android.os.UserManager
@@ -94,10 +95,11 @@ object Policy {
 
         // Make the lock screen the launcher, so it's what comes up after a reboot or HOME press.
         safe("home") {
+            setLockHome(ctx, true)
             val filter = IntentFilter(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME); addCategory(Intent.CATEGORY_DEFAULT)
             }
-            dpm.addPersistentPreferredActivity(a, filter, ComponentName(ctx, LockActivity::class.java))
+            dpm.addPersistentPreferredActivity(a, filter, lockHome(ctx))
         }
     }
 
@@ -124,8 +126,27 @@ object Policy {
     private fun undoKiosk(ctx: Context) {
         val dpm = dpm(ctx); val a = admin(ctx)
         safe("statusBar") { dpm.setStatusBarDisabled(a, false) }
-        safe("home") { dpm.clearPackagePersistentPreferredActivities(a, ctx.packageName) }
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, arrayOf(ctx.packageName)) }
+        restoreLauncher(ctx)
+    }
+
+    /** The lock screen's home-screen entry point (manifest activity-alias, off outside a lock). */
+    fun lockHome(ctx: Context) = ComponentName(ctx.packageName, "com.yogev.nightlock.LockHome")
+
+    private fun setLockHome(ctx: Context, on: Boolean) {
+        val pm = ctx.packageManager
+        val want = if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        if (pm.getComponentEnabledSetting(lockHome(ctx)) != want)
+            pm.setComponentEnabledSetting(lockHome(ctx), want, PackageManager.DONT_KILL_APP)
+    }
+
+    /**
+     * Outside a lock NightLock must not be the home app: drop the persistent "home = lock screen" rule
+     * and turn the home entry point off, so Android falls back to the phone's real launcher.
+     */
+    fun restoreLauncher(ctx: Context) {
+        if (isOwner(ctx)) safe("home") { dpm(ctx).clearPackagePersistentPreferredActivities(admin(ctx), ctx.packageName) }
+        safe("lockHome") { setLockHome(ctx, false) }
     }
 
     fun releaseLock(ctx: Context) {
@@ -134,8 +155,8 @@ object Policy {
         unsuspendAll(ctx)
         LOCK_ONLY.forEach { r -> safe(r) { dpm.clearUserRestriction(a, r) } }
         safe("statusBar") { dpm.setStatusBarDisabled(a, false) }
-        safe("home") { dpm.clearPackagePersistentPreferredActivities(a, ctx.packageName) }
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, arrayOf(ctx.packageName)) }
+        restoreLauncher(ctx)
     }
 
     /** Fully remove NightLock's control so it can be uninstalled. */

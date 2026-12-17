@@ -51,7 +51,7 @@ class LockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!Enforcer.isLocked(this)) { finish(); return }
+        if (!Enforcer.isLocked(this)) { openRealLauncher(); release(); return }
         enableEdgeToEdge()
         setContent {
             NightLockTheme(dark = true) {
@@ -76,6 +76,18 @@ class LockActivity : ComponentActivity() {
     private fun goHome() {
         startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         finish()
+    }
+
+    /** Opened as the home screen with no lock on: hand over to the phone's real launcher, never a black screen. */
+    private fun openRealLauncher() {
+        if (intent?.hasCategory(Intent.CATEGORY_HOME) != true) return
+        Policy.restoreLauncher(this)
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val other = packageManager.queryIntentActivities(home, 0)
+            .map { it.activityInfo }.firstOrNull { it.packageName != packageName } ?: return
+        try {
+            startActivity(Intent(home).setClassName(other.packageName, other.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {}
     }
 
     private fun release() {

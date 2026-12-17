@@ -106,6 +106,8 @@ object Enforcer {
             }
         } else {
             if (st.lockedUntil != 0L) { st.lockedUntil = 0; Policy.releaseLock(ctx) }
+            // Self-heal: never stay the home app outside a lock (e.g. after an interrupted release).
+            Policy.restoreLauncher(ctx)
         }
         scheduleNext(ctx, st, now)
     }

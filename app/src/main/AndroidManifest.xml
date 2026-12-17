@@ -50,13 +50,21 @@
             android:launchMode="singleTask"
             android:lockTaskMode="if_whitelisted"
             android:showWhenLocked="true"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <!-- The lock screen as a home screen. Enabled only during a Maximum-mode lock, so outside a lock
+             NightLock is never a home app candidate and Android keeps the real launcher as default. -->
+        <activity-alias
+            android:name=".LockHome"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".LockActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <service
             android:name=".RefreshAuthenticatorService"
