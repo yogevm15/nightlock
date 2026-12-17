@@ -19,8 +19,8 @@ android {
         applicationId = "com.yogev.nightlock"
         minSdk = 31
         targetSdk = 36
-        versionCode = 20
-        versionName = "2.7.1"
+        versionCode = 21
+        versionName = "2.8"
         // Map native libraries: modern phones only (keeps the APK small).
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -37,6 +37,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // The emulator e2e test runs on x86_64.
+            ndk { abiFilters += listOf("x86_64") }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -49,7 +53,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { it.maxHeapSize = "1536m" }

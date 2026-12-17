@@ -27,8 +27,9 @@ object Policy {
     )
 
     /** Extra restrictions only during a lock (adb stays usable during the day for updates). */
-    private val LOCK_ONLY = listOf(
-        UserManager.DISALLOW_DEBUGGING_FEATURES,
+    private val LOCK_ONLY = listOfNotNull(
+        // Debug builds keep adb so the emulator e2e test (e2e/run.sh) can watch the lock from outside.
+        UserManager.DISALLOW_DEBUGGING_FEATURES.takeUnless { BuildConfig.DEBUG },
         UserManager.DISALLOW_USB_FILE_TRANSFER,
         UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
     )
@@ -60,7 +61,7 @@ object Policy {
             Manifest.permission.ACCESS_BACKGROUND_LOCATION,
         )
         if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-        perms.forEach { p ->
+        perms.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }.forEach { p ->
             safe(p) { dpm.setPermissionGrantState(a, ctx.packageName, p, DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED) }
         }
     }
@@ -76,8 +77,9 @@ object Policy {
             undoKiosk(ctx)
             val want = blockedPackages(ctx, s)
             safe("suspend") {
+                st.suspended = st.suspended + want // recorded first, so a crash can't leave an app suspended for good
                 val failed = dpm.setPackagesSuspended(a, want.toTypedArray(), true).toSet()
-                st.suspended = st.suspended + (want - failed)
+                st.suspended = st.suspended - failed
                 st.unsuspendable = failed
             }
             return
@@ -87,9 +89,11 @@ object Policy {
         val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings)
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, pkgs.distinct().toTypedArray()) }
         // HOME goes back to the lock screen (it is the launcher during a lock). No recents,
-        // notifications or power menu. SYSTEM_INFO keeps the clock and battery.
+        // notifications or power menu. SYSTEM_INFO keeps the clock and battery. KEYGUARD keeps the phone's
+        // own PIN lock screen: without it Android turns the PIN off for as long as the lock lasts.
         safe("lockTaskFeatures") {
-            dpm.setLockTaskFeatures(a, DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or DevicePolicyManager.LOCK_TASK_FEATURE_HOME)
+            dpm.setLockTaskFeatures(a, DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or
+                DevicePolicyManager.LOCK_TASK_FEATURE_HOME or DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD)
         }
         safe("statusBar") { dpm.setStatusBarDisabled(a, true) }
 
@@ -117,16 +121,18 @@ object Policy {
 
     private fun unsuspendAll(ctx: Context) {
         val st = Store(ctx)
-        val pkgs = st.suspended
-        if (pkgs.isEmpty()) return
-        safe("unsuspend") { dpm(ctx).setPackagesSuspended(admin(ctx), pkgs.toTypedArray(), false) }
-        st.suspended = emptySet()
+        val dpm = dpm(ctx); val a = admin(ctx)
+        // What we recorded, plus anything the block lists name, in case the record was lost mid-suspend.
+        val candidates = st.suspended + listOfNotNull(st.settings, st.pending).flatMap { blockedPackages(ctx, it) }
+        val pkgs = candidates.filter { p -> try { dpm.isPackageSuspended(a, p) } catch (_: Exception) { false } }
+        if (pkgs.isNotEmpty()) safe("unsuspend") { dpm.setPackagesSuspended(a, pkgs.toTypedArray(), false) }
+        if (st.suspended.isNotEmpty()) st.suspended = emptySet()
     }
 
     private fun undoKiosk(ctx: Context) {
         val dpm = dpm(ctx); val a = admin(ctx)
         safe("statusBar") { dpm.setStatusBarDisabled(a, false) }
-        safe("lockTaskPackages") { dpm.setLockTaskPackages(a, arrayOf(ctx.packageName)) }
+        safe("lockTaskPackages") { if (dpm.getLockTaskPackages(a).isNotEmpty()) dpm.setLockTaskPackages(a, arrayOf()) }
         restoreLauncher(ctx)
     }
 
@@ -149,13 +155,20 @@ object Policy {
         safe("lockHome") { setLockHome(ctx, false) }
     }
 
+    /**
+     * Puts the phone fully back to normal. Idempotent, and called on every check outside a lock, so a
+     * release that was interrupted (app killed, reboot, a call that threw) is always finished later.
+     * An empty lock-task list makes Android unpin whatever is still pinned, even if NightLock's own
+     * screen never got the chance to stop pinning itself.
+     */
     fun releaseLock(ctx: Context) {
         if (!isOwner(ctx)) return
         val dpm = dpm(ctx); val a = admin(ctx)
         unsuspendAll(ctx)
-        LOCK_ONLY.forEach { r -> safe(r) { dpm.clearUserRestriction(a, r) } }
+        val um = ctx.getSystemService(UserManager::class.java)
+        LOCK_ONLY.forEach { r -> safe(r) { if (um?.hasUserRestriction(r) != false) dpm.clearUserRestriction(a, r) } }
         safe("statusBar") { dpm.setStatusBarDisabled(a, false) }
-        safe("lockTaskPackages") { dpm.setLockTaskPackages(a, arrayOf(ctx.packageName)) }
+        safe("lockTaskPackages") { if (dpm.getLockTaskPackages(a).isNotEmpty()) dpm.setLockTaskPackages(a, arrayOf()) }
         restoreLauncher(ctx)
     }
 

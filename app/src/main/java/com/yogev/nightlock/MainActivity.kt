@@ -185,6 +185,15 @@ internal fun MainScreen() {
     }
 
     var confirmSave by remember { mutableStateOf(false) }
+    var confirmLockNow by remember { mutableStateOf<Long?>(null) }
+    /** When saving now would start a lock right away: the time it would end. Else null. */
+    fun locksNow(): Long? {
+        val now = System.currentTimeMillis()
+        if (Enforcer.isLocked(ctx, now)) return null
+        val after = if (!store.configured || store.settings.cooldownHours == 0) draft else Changes.immediatePart(store.settings, draft)
+        val home = Enforcer.atHome(store, after, now) || (!Policy.isOwner(ctx) && Protection.locationOff(ctx))
+        return if (Schedule.inWindow(now, after) && home) Schedule.nextAt(now, after.endMin) else null
+    }
     fun doSave() {
         val now = System.currentTimeMillis()
         val cd = store.settings.cooldownHours
@@ -230,7 +239,14 @@ internal fun MainScreen() {
                             modifier = Modifier.weight(1f),
                         )
                         if (s.configured) TextButton(onClick = { draft = baseline }) { Text("Discard") }
-                        Button(onClick = { if (!delayed) doSave() else confirmSave = true }) {
+                        Button(onClick = {
+                            val until = locksNow()
+                            when {
+                                until != null -> confirmLockNow = until
+                                delayed -> confirmSave = true
+                                else -> doSave()
+                            }
+                        }) {
                             Text(if (!s.configured) "Activate" else "Save")
                         }
                     }
@@ -246,6 +262,9 @@ internal fun MainScreen() {
             StatusCard(s)
             if (!s.protected) SetupCard(s, onDone = { reload(); toast("Protection is on") })
             if (s.protected && !s.owner && s.configured && s.autoTimeOff) TamperCard()
+            // Android turns automatic date & time off when a device owner is removed; say so until it's back on.
+            else if (!s.owner && s.autoTimeOff) TamperCard(blocking = false)
+            if (s.owner) StillOffCard(store, toast = { toast(it) })
             if (s.pending != null) PendingCard(s) {
                 store.pending = null; store.pendingApplyAt = 0; reload(); toast("Scheduled change cancelled")
             }
@@ -260,6 +279,29 @@ internal fun MainScreen() {
             if (s.protected && s.configured) RemoveCard(s, store, reload = ::reload, toast = { toast(it) })
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    confirmLockNow?.let { until ->
+        AlertDialog(
+            onDismissRequest = { confirmLockNow = null },
+            icon = { Icon(Icons.Filled.Warning, null) },
+            title = { Text("This locks your phone now") },
+            text = {
+                Text(
+                    "It's night and you're at one of your places, so the lock starts as soon as you save and lasts " +
+                        "until ${Fmt.time(ctx, until)} (in ${Fmt.duration(until - System.currentTimeMillis())}). " +
+                        "There's no way to end it early" + (if (draft.unlockOnLeave) " except leaving the place." else ".")
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmLockNow = null
+                    val cd = store.settings.cooldownHours
+                    if (store.configured && cd > 0 && Changes.needsCooldown(store.settings, draft)) confirmSave = true else doSave()
+                }) { Text("Lock now") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLockNow = null }) { Text("Cancel") } },
+        )
     }
 
     if (confirmSave) AlertDialog(
@@ -492,14 +534,19 @@ private fun CheckStep(n: Int, done: Boolean, title: String, body: String, action
 }
 
 @Composable
-private fun TamperCard() {
+private fun TamperCard(blocking: Boolean = true) {
     val ctx = LocalContext.current
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
         Column(Modifier.fillMaxWidth().padding(20.dp)) {
             Text("Automatic date & time is off", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
-            Text("Changing the clock could skip the night lock, so other apps are blocked until you turn automatic " +
-                "date & time (and time zone) back on.", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                if (blocking) "Changing the clock could skip the night lock, so other apps are blocked until you turn automatic " +
+                    "date & time (and time zone) back on."
+                else "Turn automatic date & time and time zone back on, so your clock stays right. (Android switches them " +
+                    "off when NightLock's Maximum protection is removed.)",
+                style = MaterialTheme.typography.bodyMedium,
+            )
             Spacer(Modifier.height(12.dp))
             FilledTonalButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS)) }) {
                 Text("Open date & time settings")
@@ -735,8 +782,10 @@ private fun HiddenAccounts(busy: Boolean, onRetry: (googleUsers: Set<Int>) -> Un
             list.orEmpty().groupBy { it.userId to it.pkg }.forEach { (key, accs) ->
                 val (userId, pkg) = key
                 val label = remember(pkg) { pkg?.let { com.yogev.nightlock.ui.Apps.label(ctx, it) } ?: "Unknown app" }
-                val core = pkg == null || pkg in ShizukuSetup.CORE_PACKAGES
-                val google = pkg == ShizukuSetup.GMS
+                // Android 17+ counts the accounts of turned-off apps, so "Keep" (pausing Play services) can't work there.
+                val keepWorks = android.os.Build.VERSION.SDK_INT < 37
+                val core = pkg == null || pkg in ShizukuSetup.CORE_PACKAGES || (pkg == ShizukuSetup.GMS && !keepWorks)
+                val google = pkg == ShizukuSetup.GMS && keepWorks
                 ListItem(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     leadingContent = { com.yogev.nightlock.ui.AppIcon(pkg) },
@@ -814,6 +863,68 @@ private fun Step(n: Int, title: String, body: String?, content: (@Composable () 
             body?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             content?.let { Spacer(Modifier.height(8.dp)); it() }
         }
+    }
+}
+
+/**
+ * Apps turned off during setup (hidden accounts, or Google apps paused for activation) that couldn't be
+ * turned back on yet, e.g. because Shizuku stopped. Never leave someone's apps silently off.
+ */
+@Composable
+private fun StillOffCard(store: Store, toast: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var off by remember { mutableStateOf(store.tempRemoved + store.paused) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            // Drop apps the user already turned back on in Settings (only checkable for this user).
+            val me = android.os.Process.myUid() / 100_000
+            fun stillOff(e: String): Boolean {
+                val (u, p) = e.split(':', limit = 2)
+                if (u.toIntOrNull() != me) return true
+                return try {
+                    ctx.packageManager.getApplicationEnabledSetting(p) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                } catch (_: Exception) { false } // uninstalled: nothing to turn back on
+            }
+            store.tempRemoved.filter(::stillOff).toSet().let { if (it != store.tempRemoved) store.tempRemoved = it }
+            store.paused.filter(::stillOff).toSet().let { if (it != store.paused) store.paused = it }
+            off = store.tempRemoved + store.paused
+            delay(3_000)
+        }
+    }
+    if (off.isEmpty()) return
+    SectionCard("Apps still turned off", Icons.Filled.Warning, danger = true) {
+        Text(
+            "These were turned off during setup and aren't back on yet. Start Shizuku and tap Turn back on, " +
+                "or open each app's page and tap Enable.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        off.sorted().forEach { e ->
+            val pkg = e.substringAfter(':')
+            ListItem(
+                headlineContent = { Text(remember(pkg) { com.yogev.nightlock.ui.Apps.label(ctx, pkg) }) },
+                supportingContent = { Text(pkg) },
+                trailingContent = {
+                    TextButton(onClick = {
+                        try {
+                            ctx.startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+                        } catch (_: Exception) {}
+                    }) { Text("Open") }
+                },
+                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+            )
+        }
+        Button(onClick = {
+            if (ShizukuSetup.state() != ShizukuSetup.State.READY) { toast("Start Shizuku first"); return@Button }
+            Thread {
+                restoreTempRemoved(store)
+                val ok = ShizukuSetup.restorePaused(store)
+                scope.launch {
+                    off = store.tempRemoved + store.paused
+                    toast(if (off.isEmpty() && ok) "All apps are back on" else "Some apps are still off")
+                }
+            }.start()
+        }) { Text("Turn back on") }
     }
 }
 
@@ -1135,6 +1246,10 @@ private fun RemoveCard(s: Snap, store: Store, reload: () -> Unit, toast: (String
                 store.configured = false; store.deactivateAt = 0
                 ctx.stopService(Intent(ctx, EnforcerService::class.java))
                 reload(); toast("Protection removed. You can now uninstall NightLock, switch modes, or add a work profile.")
+                if (Protection.autoTimeOff(ctx)) {
+                    Toast.makeText(ctx, "Android turned automatic date & time off. Turn it back on here.", Toast.LENGTH_LONG).show()
+                    try { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS)) } catch (_: Exception) {}
+                }
             }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },

@@ -80,12 +80,12 @@ class Store(context: Context) {
         set(v) = prefs.edit().putBoolean("configured", v).apply()
 
     var settings: Settings
-        get() = prefs.getString("settings", null)?.let(Settings::fromJson) ?: Settings()
+        get() = prefs.getString("settings", null)?.let { runCatching { Settings.fromJson(it) }.getOrNull() } ?: Settings()
         set(v) = prefs.edit().putString("settings", v.toJson()).apply()
 
     /** Settings waiting for the cool-down to pass before they take effect. */
     var pending: Settings?
-        get() = prefs.getString("pending", null)?.let(Settings::fromJson)
+        get() = prefs.getString("pending", null)?.let { runCatching { Settings.fromJson(it) }.getOrNull() }
         set(v) = prefs.edit().putString("pending", v?.toJson()).apply()
 
     var pendingApplyAt: Long

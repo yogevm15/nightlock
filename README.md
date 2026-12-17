@@ -42,7 +42,8 @@ To switch modes, use **Remove NightLock** (it waits for the cool-down), then set
   of at least 50 m so GPS drift indoors doesn't end it. If you come back before wake-up, it locks again.
   Fake (mock) GPS locations are ignored.
 - **Maximum mode:** NightLock is the phone's Device Owner. During a lock the status bar, home, recents and power
-  menu are disabled, and the lock screen becomes the launcher, so it comes back after a reboot. At all times,
+  menu are disabled, and the lock screen becomes the launcher, so it comes back after a reboot. Your PIN lock screen
+  keeps working during the lock. When the lock ends, your normal launcher is the home app again. At all times,
   location can't be switched off, the date, time and time zone stay automatic, safe mode and factory reset are
   blocked, and NightLock can't be uninstalled or force-stopped. USB debugging and file transfer are off during a lock.
 - **Standard mode:** NightLock watches which app is in front and sends anything not allowed back to the lock screen.
@@ -86,12 +87,15 @@ or dual-app spaces count too. With Shizuku, NightLock lists every one and can **
 (`pm disable-user`). Nothing is deleted and you stay signed in, and the app is turned back on automatically once
 protection is on.
 
-**Lots of Google accounts?** You don't have to remove them. Tap **Keep** next to them: during activation NightLock
-turns Google Play services off for a few seconds, becomes device owner, and turns it straight back on. Android only
-counts accounts whose app is enabled, and it keeps the accounts of an app that's still installed, so you stay signed
-in. While Play services is off, Android treats those accounts as gone, so Google contacts and calendars are cleared
-and download again, and changes that hadn't synced can be lost. If NightLock is interrupted, it turns Play services
-back on the next time it starts (or use Settings → Apps → Google Play services → Enable).
+**Lots of Google accounts?** On Android 16 and older you may not have to remove them. Tap **Keep** next to them:
+during activation NightLock turns Google Play services off for a few seconds, becomes device owner, and turns it
+straight back on. While Play services is off, Android treats those accounts as gone, so Google contacts and calendars
+are cleared and download again, and changes that hadn't synced can be lost. **Android 17 counts the accounts of
+turned-off apps too, so there you have to remove the accounts** (Settings → Passwords & accounts) and add them back
+afterwards.
+
+If any app is still turned off after activation (for example because Shizuku stopped), NightLock's main screen shows
+an **Apps still turned off** card with a button to turn them back on.
 
 ### Then configure
 Set bedtime and wake-up, tap the **Home** card to pick your home on the map (drag the map under the pin, search
@@ -111,6 +115,18 @@ Install a newer APK signed with the **same key** (`release.jks`, not in git) dur
 ./gradlew assembleDebug
 ./gradlew testDebugUnitTest   # unit tests + screenshots in app/build/screenshots/
 ```
+### End-to-end test on an emulator
+`e2e/run.sh` runs real nights on an Android emulator: it sets the night to start now and end two minutes later,
+moves the emulator's GPS, and checks what the phone does. It checks pinning, the home app, the status bar, the PIN
+lock screen, block-list suspension, leaving home, and reboots during and after a lock. Every scenario ends by
+checking that the phone is **fully usable** again. Run it before every release:
+```
+./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell dpm set-device-owner com.yogev.nightlock/.AdminReceiver   # emulator without accounts
+e2e/run.sh
+```
+Debug builds include a test hook receiver and keep adb on during a lock, so the test can watch from outside.
+
 The UI is Jetpack Compose with Material 3 and Material You colors from your wallpaper. The screenshots above are
 rendered on the JVM with Robolectric. MapLibre can't render there, so the tests use a pre-rendered map image
 (`app/src/test/resources/home_map.png`).

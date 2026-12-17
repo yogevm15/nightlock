@@ -70,6 +70,11 @@ object Enforcer {
         }
 
         val s = st.settings
+        // A lock never lasts past the next wake-up time (guards against a bad value or a time-zone change).
+        if (st.lockedUntil > now && st.lockedUntil > Schedule.nextAt(now, s.endMin)) {
+            Log.w(TAG, "lock end ${st.lockedUntil} is past the next wake-up; clamping")
+            st.lockedUntil = Schedule.nextAt(now, s.endMin)
+        }
         // Standard mode can't stop you switching location off, so "location off" counts as home (fail closed).
         val home = atHome(st, s, now) || (!Policy.isOwner(ctx) && Protection.locationOff(ctx))
         if (st.configured && st.lockedUntil <= now && Schedule.inWindow(now, s) && home) {
@@ -105,8 +110,10 @@ object Enforcer {
                 else if (fg != null && !guard.allowedDuringLock(fg)) guard.toLockScreen()
             }
         } else {
-            if (st.lockedUntil != 0L) { st.lockedUntil = 0; Policy.releaseLock(ctx) }
-            // Self-heal: never stay the home app outside a lock (e.g. after an interrupted release).
+            if (st.lockedUntil != 0L) { st.lockedUntil = 0; Log.i(TAG, "lock over") }
+            // Every time, not just once: finishes a release that was interrupted, so the phone can never
+            // stay pinned, suspended or with NightLock as its home app outside a lock.
+            Policy.releaseLock(ctx)
             Policy.restoreLauncher(ctx)
         }
         scheduleNext(ctx, st, now)
