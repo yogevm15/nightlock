@@ -742,15 +742,123 @@ sc_standard_split() {
   back_to_maximum
 }
 
+# ---- Mixtures: block list with places / leaving, Standard with leaving, time-zone changes mid-lock.
+BLOCK='["com.android.chrome"]'
+sc_block_list_leave_home() {
+  local LOCK_MIN=6
+  start_night true '["@dialer"]' "$BLOCK"
+  check "locks (block list)" wait_for 90 is_locked
+  check "Chrome suspended" wait_for 15 suspended com.android.chrome
+  gps $AWAY_LAT $AWAY_LON
+  check "leaving home ends the block-list lock" wait_for 90 is_unlocked
+  check "Chrome unsuspended after leaving" wait_for 15 eval '! suspended com.android.chrome'
+  gps $HOME_LAT $HOME_LON
+  check "coming back locks again" wait_for 90 is_locked
+  check "Chrome suspended again" wait_for 15 suspended com.android.chrome
+  wait_night_over
+  assert_fully_usable
+}
+sc_block_list_second_place() {
+  local LOCK_MIN=6
+  PLACES="[{\"name\":\"Home\",\"lat\":$AWAY_LAT,\"lon\":$AWAY_LON,\"radiusM\":150},{\"name\":\"Mom\",\"lat\":$HOME_LAT,\"lon\":$HOME_LON,\"radiusM\":150}]" \
+    start_night true '["@dialer"]' "$BLOCK"
+  check "locks at the second place (block list)" wait_for 90 is_locked
+  check "Chrome suspended" wait_for 15 suspended com.android.chrome
+  gps 32.2053 34.7818   # far from both
+  check "leaving both places ends it" wait_for 90 is_unlocked
+  check "Chrome unsuspended" wait_for 15 eval '! suspended com.android.chrome'
+  wait_night_over
+  assert_fully_usable
+}
+sc_block_list_no_unlock_on_leave() {
+  local LOCK_MIN=4
+  UNLOCK_ON_LEAVE=false start_night true '["@dialer"]' "$BLOCK"
+  check "locks (block list)" wait_for 90 is_locked
+  gps $AWAY_LAT $AWAY_LON
+  sleep 75
+  check "leaving does NOT end it with that option off" is_locked
+  check "Chrome still suspended" suspended com.android.chrome
+  wait_night_over
+  assert_fully_usable
+}
+sc_standard_leave_home() {
+  local LOCK_MIN=6
+  to_standard
+  start_night
+  check "locks (Standard)" wait_for 90 is_locked
+  check "lock screen in front" wait_for 20 top_is_lock
+  gps $AWAY_LAT $AWAY_LON
+  check "leaving home ends the Standard lock" wait_for 90 is_unlocked
+  unlock_screen; go_home
+  a am start -W -a android.settings.SETTINGS >/dev/null; sleep 3
+  check "Settings opens after leaving ($(top_activity))" eval 'top_activity | grep -q settings'
+  gps $HOME_LAT $HOME_LON
+  check "coming back locks again (Standard)" wait_for 90 is_locked
+  check "lock screen in front again ($(top_activity))" wait_for 20 top_is_lock
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; go_home
+  check "HOME shows the launcher" wait_for 15 top_is_launcher
+  back_to_maximum
+}
+tz_now() { a date +%Z; }
+far_zone() { # a real zone at least 6 hours away from the phone's, so the test night is long over there
+  local off; off=$(a date +%z); local h=$(( 10#${off:1:2} * (${off:0:1}1) ))
+  [ $h -le 3 ] && echo Asia/Tokyo || echo America/Los_Angeles
+}
+# The shell user can't suggest a time zone; root can (emulator only). Maximum refuses it even then.
+as_root() { adb root >/dev/null 2>&1; sleep 3; adb wait-for-device; }
+as_shell() { adb unroot >/dev/null 2>&1; sleep 3; adb wait-for-device; }
+set_zone() { a cmd time_zone_detector suggest_manual_time_zone --zone_id "$1" >/dev/null 2>&1; }
+sc_timezone_mid_lock() {   # Maximum: the time zone can't be changed, the lock carries on
+  local LOCK_MIN=4 zone0; zone0=$(a getprop persist.sys.timezone)
+  start_night
+  check "locks" wait_for 90 is_locked
+  as_root
+  a cmd time_zone_detector set_auto_detection_enabled false >/dev/null 2>&1
+  set_zone "$(far_zone)"; sleep 5
+  check "automatic time zone stays on (Maximum)" eval '[ "$(a settings get global auto_time_zone)" = 1 ]'
+  check "time zone unchanged ($(a getprop persist.sys.timezone))" eval '[ "$(a getprop persist.sys.timezone)" = "$zone0" ]'
+  check "still locked" is_locked
+  as_shell
+  wait_night_over
+  assert_fully_usable
+}
+sc_standard_timezone_mid_lock() {   # Standard, block list (Settings usable): changing the zone must not free blocked apps
+  local LOCK_MIN=4 zone0; zone0=$(a getprop persist.sys.timezone)
+  to_standard
+  start_night true '["@dialer"]' "$BLOCK"
+  check "locks (Standard, block list)" wait_for 90 is_locked
+  unlock_screen; go_home
+  as_root
+  a cmd time_zone_detector set_auto_detection_enabled false >/dev/null 2>&1
+  set_zone "$(far_zone)"; sleep 5
+  check "time zone changed by hand ($(a getprop persist.sys.timezone))" eval '[ "$(a getprop persist.sys.timezone)" != "$zone0" ]'
+  check "still locked after picking a zone where it's morning" is_locked
+  a monkey -p com.android.chrome -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 4
+  check "blocked app (Chrome) still blocked ($(top_activity))" eval '! top_is_chrome'
+  shot tz
+  set_zone "$zone0"; a cmd time_zone_detector set_auto_detection_enabled true >/dev/null 2>&1; sleep 3
+  as_shell
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; go_home
+  a monkey -p com.android.chrome -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 4
+  check "Chrome opens after the night ($(top_activity))" wait_for 10 top_is_chrome
+  go_home
+  back_to_maximum
+}
+
 # `source e2e/run.sh` just loads the helpers (for poking around by hand).
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
-ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split"
+ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock"
 NEW2="standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey"
 NEW="allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list incoming_call_screen_off standard_incoming_call update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location"
 SCENARIOS=${*:-$ALL}
 [ "$SCENARIOS" = new ] && SCENARIOS=$NEW
 [ "$SCENARIOS" = new2 ] && SCENARIOS=$NEW2
+[ "$SCENARIOS" = new4 ] && SCENARIOS="block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock"
 [ "$SCENARIOS" = new3 ] && SCENARIOS="pip standard_pip standard_split"
 
 a dpm list-owners | grep -q $PKG || { echo "NightLock isn't device owner: adb shell dpm set-device-owner $PKG/.AdminReceiver"; exit 2; }

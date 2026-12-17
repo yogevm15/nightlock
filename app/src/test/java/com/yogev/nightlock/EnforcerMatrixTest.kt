@@ -295,6 +295,20 @@ class EnforcerMatrixTest {
         assertEquals(null, st.pending)
     }
 
+    @Test fun manualTimeZoneChange_doesNotEndTheLock_standardMode() {
+        val st = fresh(owner = false, block = true, Window(23 * 60, 6 * 60 + 30), unlockOnLeave = true)
+        now = at(2026, 12, 17, 23, 30); place(st, Where.INSIDE); Enforcer.tick(app)
+        val until = st.lockedUntil
+        assertTrue(until > now)
+        // Turn automatic time zone off and pick one where it's already 07:30.
+        android.provider.Settings.Global.putInt(app.contentResolver, android.provider.Settings.Global.AUTO_TIME_ZONE, 0)
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+        now += 60_000; place(st, Where.INSIDE); Enforcer.tick(app)
+        assertEquals("lock end unchanged", until, st.lockedUntil)
+        assertTrue(Enforcer.isLocked(app, now))
+        android.provider.Settings.Global.putInt(app.contentResolver, android.provider.Settings.Global.AUTO_TIME_ZONE, 1)
+    }
+
     @Test fun lockedUntilFromAnotherTimeZone_isClampedNotExtended() {
         val st = fresh(owner = true, block = false, Window(23 * 60, 6 * 60 + 30), unlockOnLeave = true)
         now = at(2026, 12, 17, 23, 30); place(st, Where.INSIDE); Enforcer.tick(app)

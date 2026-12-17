@@ -79,8 +79,11 @@ object Enforcer {
         }
 
         val s = st.settings
-        // A lock never lasts past the next wake-up time (guards against a bad value or a time-zone change).
-        if (st.lockedUntil > now && st.lockedUntil > Schedule.nextAt(now, s.endMin)) {
+        // A lock never lasts past the next wake-up time (guards against a bad value or a time-zone change while
+        // travelling). Not while the time zone is set by hand (Standard mode): picking a zone where it's already
+        // morning must not end the lock.
+        if (st.lockedUntil > now && st.lockedUntil > Schedule.nextAt(now, s.endMin) &&
+            (Policy.isOwner(ctx) || !Protection.autoTimeOff(ctx))) {
             Log.w(TAG, "lock end ${st.lockedUntil} is past the next wake-up; clamping")
             st.lockedUntil = Schedule.nextAt(now, s.endMin)
         }
