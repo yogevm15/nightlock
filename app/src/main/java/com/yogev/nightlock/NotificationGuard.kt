@@ -11,11 +11,12 @@ import android.provider.Settings as AndroidSettings
  * allowed are snoozed, so they can't be read or replied to from the shade. They come back after the lock,
  * like Maximum mode, where suspended apps' notifications are hidden.
  *
- * Snoozed in short slices while "unlock when I leave" is on, so they come back soon after a lock ends early
- * (there is no API to un-snooze).
+ * Snoozed once, until the lock's end. Not in shorter slices: a notification coming back from snooze alerts again
+ * (sound, vibration), so slices would buzz all night. If the lock ends early (you left home) or its end moves,
+ * the ones NightLock snoozed are snoozed again to the new end (re-snoozing a snoozed notification moves its time).
  */
 class NotificationGuard : NotificationListenerService() {
-    override fun onListenerConnected() { instance = this; sweep() }
+    override fun onListenerConnected() { instance = this; syncHeld(); sweep() }
 
     override fun onListenerDisconnected() { if (instance === this) instance = null }
 
@@ -27,7 +28,7 @@ class NotificationGuard : NotificationListenerService() {
         list.forEach(::handle)
     }
 
-    private fun handle(sbn: StatusBarNotification) {
+    @Synchronized private fun handle(sbn: StatusBarNotification) {
         try {
             if (Policy.isOwner(this)) return // Maximum mode: suspension hides them
             val st = Store(this)
@@ -36,13 +37,30 @@ class NotificationGuard : NotificationListenerService() {
             if (left <= 0) return
             val s = st.settings
             if (!shouldHide(this, sbn.packageName, s)) return
-            val slice = if (s.unlockOnLeave) minOf(left, SLICE_MS) else left
-            snoozeNotification(sbn.key, slice)
+            snoozeNotification(sbn.key, left)
+            st.heldNotifs = st.heldNotifs + sbn.key
+            st.heldUntil = st.lockedUntil
+        } catch (_: Exception) {}
+    }
+
+    /** Lock ended early or its end moved: bring held notifications back now, or at the new end. */
+    @Synchronized fun syncHeld() {
+        try {
+            val st = Store(this)
+            val held = st.heldNotifs
+            if (held.isEmpty()) return
+            val now = System.currentTimeMillis()
+            val target = st.lockedUntil.takeIf { it > now } ?: 0L
+            if (target != 0L && target == st.heldUntil) return
+            val snoozed = (snoozedNotifications ?: emptyArray()).map { it.key }.toSet()
+            val still = held.filter { it in snoozed }
+            for (k in still) try { snoozeNotification(k, if (target != 0L) target - now else 1) } catch (_: Exception) {}
+            if (target == 0L) { st.heldNotifs = emptySet(); st.heldUntil = 0 }
+            else { st.heldNotifs = still.toSet(); st.heldUntil = target }
         } catch (_: Exception) {}
     }
 
     companion object {
-        const val SLICE_MS = 15 * 60_000L
         @Volatile var instance: NotificationGuard? = null
 
         /** Apps you can't open during this lock. Never NightLock, calls or system notifications. */

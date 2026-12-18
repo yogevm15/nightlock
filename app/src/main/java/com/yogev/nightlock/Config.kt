@@ -97,6 +97,15 @@ class Store(context: Context) {
         get() = prefs.getLong("lockedUntil", 0)
         set(v) = prefs.edit().putLong("lockedUntil", v).commit().let { }
 
+    /** Notifications NightLock snoozed (Standard mode), and the time they were snoozed until. */
+    var heldNotifs: Set<String>
+        get() = prefs.getStringSet("heldNotifs", emptySet())!!.toSet()
+        set(v) = prefs.edit().putStringSet("heldNotifs", v).commit().let { }
+
+    var heldUntil: Long
+        get() = prefs.getLong("heldUntil", 0)
+        set(v) = prefs.edit().putLong("heldUntil", v).commit().let { }
+
     /** Epoch ms when a requested deactivation becomes allowed (0 = not requested). */
     /** Packages NightLock suspended (Maximum + block mode), so it can always un-suspend exactly those. */
     var suspended: Set<String>

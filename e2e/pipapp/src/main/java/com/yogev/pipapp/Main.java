@@ -17,15 +17,26 @@ public class Main extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setBackgroundColor(Color.rgb(200, 0, 120));
         setContentView(t);
-        if (getIntent().getBooleanExtra("notify", false)) {
+        if (notify(getIntent())) return;
+        if (getIntent().getBooleanExtra("pip", false))
+            t.post(() -> enterPictureInPictureMode(new PictureInPictureParams.Builder().build()));
+    }
+
+    /** Also when it's already running (am start reuses the activity). */
+    @Override protected void onNewIntent(android.content.Intent i) {
+        super.onNewIntent(i);
+        notify(i);
+    }
+
+    private boolean notify(android.content.Intent i) {
+        if (i.getBooleanExtra("notify", false)) {
             android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
             nm.createNotificationChannel(new android.app.NotificationChannel("chat", "Chat", android.app.NotificationManager.IMPORTANCE_HIGH));
             nm.notify(1, new android.app.Notification.Builder(this, "chat")
                 .setSmallIcon(android.R.drawable.sym_action_chat).setContentTitle("PIPTEST message").setContentText("hello").build());
             finish();
-            return;
+            return true;
         }
-        if (getIntent().getBooleanExtra("pip", false))
-            t.post(() -> enterPictureInPictureMode(new PictureInPictureParams.Builder().build()));
+        return false;
     }
 }

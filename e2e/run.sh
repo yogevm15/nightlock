@@ -318,6 +318,7 @@ sc_allowed_app_at_end() {
 }
 
 # Incoming call during a lock: must ring through and be answerable, with or without the phone app allowed.
+radio_in_service() { a dumpsys telephony.registry | grep -m1 mServiceState | grep -q "mVoiceRegState=0"; }
 call_active() { a dumpsys telecom | grep -E "^\s*Call id=|state" | grep -qE "state=ACTIVE|state:ACTIVE| ACTIVE"; }
 call_check() { # call_check [screen_off]
   [ "${1:-}" = screen_off ] && { a input keyevent KEYCODE_SLEEP; sleep 2; }
@@ -985,37 +986,205 @@ sc_standard_alarm() {
 pip_notify() { a am start -n $PIPAPP/.Main --ez notify true >/dev/null 2>&1; sleep 3; }
 pip_notification_shown() { a cmd notification list 2>/dev/null | grep -q "$PIPAPP"; }
 pip_notification_hidden() { ! pip_notification_shown; }
+# Leftovers from an interrupted run: bring back anything still snoozed, then clear the test app's notifications.
+pip_notify_reset() {
+  local k; for k in $(a dumpsys notification | sed -n "s/.*key: \([^ ]*$PIPAPP[^ ]*\) until:.*/\1/p"); do
+    a "cmd notification unsnooze '$k'" >/dev/null 2>&1; done
+  a am force-stop $PIPAPP; a cmd notification cancel_all $PIPAPP >/dev/null 2>&1; sleep 1
+}
+locked_until() { hook | sed -n 's/.*lockedUntil=\([0-9]*\).*/\1/p'; }
+snoozed_until() { a dumpsys notification | sed -n "s/.*key: [^ ]*$PIPAPP[^ ]* until: \([0-9]*\).*/\1/p" | tail -1; }
+# Held back until the lock ends, in one go: a notification coming back from snooze alerts again, so shorter
+# slices would buzz the phone all night.
+snoozed_to_lock_end() { local u l; u=$(snoozed_until); l=$(locked_until); [ -n "$u" ] && [ -n "$l" ] && [ $(( u - l )) -gt -5000 ] && [ $(( u - l )) -lt 5000 ]; }
 sc_standard_notifications() {
-  need_pipapp || return; local LOCK_MIN=4
+  need_pipapp || return; local LOCK_MIN=5
   to_standard
   a cmd notification allow_listener $PKG/.NotificationGuard >/dev/null 2>&1
   a pm grant $PIPAPP android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
-  a cmd notification cancel_all $PIPAPP >/dev/null 2>&1 || a am force-stop $PIPAPP
+  pip_notify_reset
   pip_notify; go_home
   check "a blocked app's notification shows during the day" wait_for 10 pip_notification_shown
   start_night true '["@dialer"]' "[\"$PIPAPP\"]"
   check "locks (Standard, block list)" wait_for 90 is_locked
   check "its notification is held back when the lock starts" wait_for 15 pip_notification_hidden
+  check "held back until the lock ends, in one go ($(snoozed_until) vs $(locked_until))" snoozed_to_lock_end
   pip_notify; go_home
   check "a new one during the lock is held back too" wait_for 15 pip_notification_hidden
+  check "also until the lock ends" snoozed_to_lock_end
   shot notifications
   wait_night_over
   check "lock flag cleared" wait_for 60 is_unlocked
   check "they come back after the lock" wait_for 60 pip_notification_shown
+  # Allow list: everything not allowed is held back.
+  pip_notify; go_home
+  check "shows during the day (allow list next)" wait_for 10 pip_notification_shown
+  start_night
+  check "locks (Standard, allow list)" wait_for 90 is_locked
+  check "held back with an allow list too" wait_for 15 pip_notification_hidden
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  check "back after the lock" wait_for 60 pip_notification_shown
+  a am force-stop $PIPAPP; go_home
+  back_to_maximum
+  # Maximum mode with the listener still allowed: suspension hides them; the listener stays out of it.
+  pip_notify; go_home
+  start_night true '["@dialer"]' "[\"$PIPAPP\"]"
+  check "locks (Maximum, block list)" wait_for 90 is_locked
+  check "nothing snoozed by NightLock in Maximum mode" eval '[ -z "$(snoozed_until)" ]'
+  wait_night_over
+  assert_fully_usable
+  check "notification still there after the night" wait_for 30 pip_notification_shown
+  a cmd notification disallow_listener $PKG/.NotificationGuard >/dev/null 2>&1
+  a am force-stop $PIPAPP; go_home
+}
+
+sc_standard_notifications_leave_home() {
+  # The lock ends early (left home): held-back notifications come back then, not at the original wake-up time.
+  need_pipapp || return; local LOCK_MIN=8
+  to_standard
+  a cmd notification allow_listener $PKG/.NotificationGuard >/dev/null 2>&1
+  a pm grant $PIPAPP android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+  pip_notify_reset
+  start_night true '["@dialer"]' "[\"$PIPAPP\"]"
+  check "locks (Standard, block list)" wait_for 90 is_locked
+  pip_notify; go_home
+  check "notification held back during the lock" wait_for 15 pip_notification_hidden
+  check "until the lock ends" snoozed_to_lock_end
+  gps $AWAY_LAT $AWAY_LON
+  check "leaving home ends the lock" wait_for 90 is_unlocked
+  check "the notification comes back right away, not at wake-up" wait_for 60 pip_notification_shown
+  gps $HOME_LAT $HOME_LON
+  check "coming back locks again" wait_for 90 is_locked
+  check "held back again" wait_for 30 pip_notification_hidden
+  check "until the lock ends" snoozed_to_lock_end
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  check "back after the lock" wait_for 60 pip_notification_shown
   a cmd notification disallow_listener $PKG/.NotificationGuard >/dev/null 2>&1
   a am force-stop $PIPAPP; go_home
   back_to_maximum
 }
 
+work_start() { a am start --user "$1" -n $PIPAPP/.Main >/dev/null 2>&1; sleep 4; }
+work_notify() { a am start --user "$1" -f 0x10008000 -n $PIPAPP/.Main --ez notify true >/dev/null 2>&1; sleep 3; }
+work_notification_shown() { a cmd notification list 2>/dev/null | grep "$PIPAPP" | grep -q "^$1|"; }
+work_snoozed_to_lock_end() { local u l; l=$(locked_until)
+  u=$(a dumpsys notification | sed -n "s/.*key: $1|$PIPAPP[^ ]* until: \([0-9]*\).*/\1/p" | tail -1)
+  [ -n "$u" ] && [ -n "$l" ] && [ $(( u - l )) -gt -5000 ] && [ $(( u - l )) -lt 5000 ]; }
+sc_standard_work_profile() {
+  # Standard mode only (a device owner can't have a work profile added). The work copy of an app follows the
+  # same rules as the personal one: blocked during the lock, notifications held back, back to normal after.
+  need_pipapp || return; local LOCK_MIN=6 uid
+  to_standard
+  a cmd notification allow_listener $PKG/.NotificationGuard >/dev/null 2>&1
+  pip_notify_reset
+  uid=$(a pm create-user --profileOf 0 --managed work | sed -n 's/.*id \([0-9]*\).*/\1/p')
+  check "work profile created (user ${uid:-none})" eval '[ -n "$uid" ]'
+  if [ -z "$uid" ]; then back_to_maximum; return; fi
+  a am start-user -w $uid >/dev/null; a pm install-existing --user $uid $PIPAPP >/dev/null
+  a pm grant --user $uid $PIPAPP android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+  work_start $uid
+  check "work app opens during the day ($(top_activity))" eval 'top_activity | grep -q $PIPAPP'
+  go_home
+  # Allow list (the test app isn't allowed).
+  start_night
+  check "locks (Standard, allow list, work profile)" wait_for 90 is_locked
+  unlock_screen; work_start $uid
+  check "the work copy of a not-allowed app is blocked ($(top_activity))" wait_for 15 top_is_lock
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  unlock_screen; work_start $uid
+  check "work app opens after the lock ($(top_activity))" eval 'top_activity | grep -q $PIPAPP'
+  go_home
+  # Block list with the test app blocked: the work copy too, and its notifications.
+  work_notify $uid; go_home
+  check "a work notification shows during the day" wait_for 10 work_notification_shown $uid
+  start_night true '["@dialer"]' "[\"$PIPAPP\"]"
+  check "locks (Standard, block list, work profile)" wait_for 90 is_locked
+  check "the work notification is held back when the lock starts" wait_for 15 eval '! work_notification_shown $uid'
+  check "until the lock ends" work_snoozed_to_lock_end $uid
+  unlock_screen; work_start $uid
+  check "the work copy of a blocked app is blocked ($(top_activity))" wait_for 15 eval '! top_activity | grep -q $PIPAPP'
+  a am start -W -a android.settings.SETTINGS >/dev/null; sleep 3
+  check "a not-blocked app still opens ($(top_activity))" eval 'top_activity | grep -q settings'
+  go_home
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  check "work notification back after the lock" wait_for 60 work_notification_shown $uid
+  unlock_screen; work_start $uid
+  check "work app opens after the lock ($(top_activity))" eval 'top_activity | grep -q $PIPAPP'
+  go_home
+  a cmd notification disallow_listener $PKG/.NotificationGuard >/dev/null 2>&1
+  a pm remove-user $uid >/dev/null
+  check "work profile removed" eval '! a pm list users | grep -q "{$uid:"'
+  back_to_maximum
+}
+
+sc_call_during_alarm() {
+  # An alarm rings, then a call comes in: the call can be answered, and afterwards the alarm can still be stopped.
+  alarm_case "Maximum, call during alarm" on
+  adb emu gsm call 5551234 >/dev/null; sleep 6
+  check "incoming call screen shows over the alarm ($(top_activity))" wait_for 15 top_is_dialer
+  a input keyevent KEYCODE_HEADSETHOOK; sleep 3
+  check "call answered" wait_for 10 call_active
+  adb emu gsm cancel 5551234 >/dev/null; sleep 5
+  if alarm_ringing; then
+    check "after the call: a Stop control ($(top_activity))" eval 'top_is_alarm || top_is_lock'
+    stop_alarm
+  fi
+  check "alarm stopped" wait_for 15 alarm_quiet
+  check "back on the lock screen ($(top_activity))" wait_for 15 top_is_lock
+  check "still pinned" lock_task_on
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+}
+sc_alarm_leave_home() {
+  # The alarm rings and you leave home: the lock ends, the alarm keeps working and can be stopped normally.
+  alarm_case "Maximum, leave home during alarm" on
+  gps $AWAY_LAT $AWAY_LON
+  check "leaving ends the lock" wait_for 90 is_unlocked
+  check "not pinned" wait_for 20 lock_task_off
+  if alarm_ringing; then
+    a am start -a android.intent.action.DISMISS_ALARM --es android.intent.extra.alarm.SEARCH_MODE android.next >/dev/null 2>&1
+  fi
+  check "alarm stopped" wait_for 15 alarm_quiet
+  gps $HOME_LAT $HOME_LON
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+}
+sc_alarm_second_place() {
+  # Locked at a second place; the alarm there works the same.
+  local LOCK_MIN=6
+  unlock_screen; go_home; set_alarm_in 2
+  PLACES="[{\"name\":\"Home\",\"lat\":$AWAY_LAT,\"lon\":$AWAY_LON,\"radiusM\":150},{\"name\":\"Mom\",\"lat\":$HOME_LAT,\"lon\":$HOME_LON,\"radiusM\":150}]" \
+    start_night
+  check "locks at the second place" wait_for 90 is_locked
+  a input keyevent KEYCODE_SLEEP; sleep 2
+  check "alarm rings" wait_for 170 alarm_ringing
+  sleep 6
+  check "screen on for the alarm" awake
+  check "a Stop control ($(top_activity))" eval 'top_is_alarm || top_is_lock'
+  stop_alarm
+  check "alarm stopped" wait_for 15 alarm_quiet
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+}
+
 # `source e2e/run.sh` just loads the helpers (for poking around by hand).
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
-ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock removal_ui alarm_during_lock alarm_snooze block_list_alarm standard_alarm standard_notifications"
+ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock removal_ui alarm_during_lock alarm_snooze block_list_alarm standard_alarm standard_notifications standard_notifications_leave_home call_during_alarm alarm_leave_home alarm_second_place standard_work_profile"
 NEW2="standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey"
 NEW="allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list incoming_call_screen_off standard_incoming_call update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location"
 SCENARIOS=${*:-$ALL}
 [ "$SCENARIOS" = new ] && SCENARIOS=$NEW
 [ "$SCENARIOS" = new2 ] && SCENARIOS=$NEW2
+[ "$SCENARIOS" = new8 ] && SCENARIOS="standard_work_profile"
+[ "$SCENARIOS" = new7 ] && SCENARIOS="standard_notifications standard_notifications_leave_home call_during_alarm alarm_leave_home alarm_second_place"
 [ "$SCENARIOS" = new5 ] && SCENARIOS="alarm_during_lock alarm_snooze block_list_alarm standard_alarm removal_ui"
 [ "$SCENARIOS" = new4 ] && SCENARIOS="block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock"
 [ "$SCENARIOS" = new3 ] && SCENARIOS="pip standard_pip standard_split"
@@ -1025,6 +1194,9 @@ a locksettings set-pin $PIN >/dev/null 2>&1 || true
 for s in $SCENARIOS; do
   CUR=$s
   log "=== $s"
+  # Random input (monkey) can reach Quick Settings outside a lock and switch airplane mode on: no calls after.
+  [ "$(a settings get global airplane_mode_on)" = 1 ] && { log "airplane mode was on; switching it off"
+    a cmd connectivity airplane-mode disable; wait_for 90 radio_in_service || log "radio still not in service"; sleep 5; }
   reset_state
   "sc_$s"
 done

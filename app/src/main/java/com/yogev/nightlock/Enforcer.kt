@@ -123,6 +123,7 @@ object Enforcer {
                 // Blocked apps can also be visible without being in front (picture-in-picture, split screen).
                 guard?.requestSweep()
                 // And their notifications, if NightLock may manage them (optional).
+                NotificationGuard.instance?.syncHeld()
                 NotificationGuard.instance?.sweep()
             }
         } else {
@@ -131,6 +132,7 @@ object Enforcer {
             // stay pinned, suspended or with NightLock as its home app outside a lock.
             Policy.releaseLock(ctx)
             Policy.restoreLauncher(ctx)
+            NotificationGuard.instance?.syncHeld()
         }
         scheduleNext(ctx, st, now)
     }
