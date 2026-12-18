@@ -133,6 +133,7 @@ fun AppsCard(
     }
     val dialer = remember { Policy.dialerPackage(ctx) }
     val callPkgs = remember { Policy.callPackages(ctx).toSet() }
+    val alarmPkgs = remember { Policy.alarmPackages(ctx).toSet() - callPkgs }
     fun has(set: Set<String>) = Settings.DIALER in set || (dialer != null && dialer in set)
     // Calls always work; without the phone app on the lock screen you can still answer and make emergency calls.
     val phoneHidden = !block && !has(draft.allowedApps)
@@ -182,6 +183,7 @@ fun AppsCard(
                 val pendingSet = pending?.let { if (block) it.blockedApps else it.allowedApps }
                 val status = when {
                     block && (e.id == Settings.DIALER || e.pkg in callPkgs) -> "Not blocked: calls always work"
+                    block && e.pkg in alarmPkgs -> "Not blocked: alarms always work"
                     block && e.pkg != null && e.pkg in unsuspendable ->
                         "Android doesn't allow blocking this app in Maximum mode"
                     e.id in activeSet && block == active.blockMode -> e.note
@@ -234,7 +236,7 @@ fun AppsCard(
     if (adding) AppPickerSheet(
         title = if (block) "Block an app" else "Allow an app",
         // The phone app can't be blocked (calls always work).
-        exclude = ids + listOfNotNull(dialer.takeIf { Settings.DIALER in ids }) + (if (block) callPkgs + Settings.DIALER else emptySet()),
+        exclude = ids + listOfNotNull(dialer.takeIf { Settings.DIALER in ids }) + (if (block) callPkgs + alarmPkgs + Settings.DIALER else emptySet()),
         onDismiss = { adding = false },
     ) { id ->
         onChange(if (block) draft.copy(blockedApps = draft.blockedApps + id) else draft.copy(allowedApps = draft.allowedApps + id))

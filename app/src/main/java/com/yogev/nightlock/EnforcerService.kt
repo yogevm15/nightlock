@@ -32,6 +32,24 @@ class EnforcerService : Service(), LocationListener {
     private val callListener = android.media.AudioManager.OnModeChangedListener { _ ->
         if (Policy.inCall(this) && Enforcer.isLocked(this) && Policy.isOwner(this)) Policy.showCallScreen(this)
     }
+    /** An alarm starting or stopping changes what the lock allows (Maximum: its notification must be reachable). */
+    private var alarmWas = false
+    private val playbackCallback = object : android.media.AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>) {
+            val ringing = configs.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM }
+            if (ringing == alarmWas) return
+            alarmWas = ringing
+            val ctx = this@EnforcerService
+            if (!Enforcer.isLocked(ctx)) return
+            Enforcer.tick(ctx)
+            // Maximum + allow list: the alarm app's own full-screen alarm can't show while pinned, so wake the lock
+            // screen, which shows Stop / Snooze while an alarm rings.
+            if (ringing && Policy.isOwner(ctx) && !Store(ctx).settings.blockMode) try {
+                startActivity(Intent(ctx, LockActivity::class.java).putExtra(LockActivity.EXTRA_ALARM, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            } catch (e: Exception) { Log.w("NightLock", "can't show the alarm", e) }
+        }
+    }
     private var started = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -60,6 +78,8 @@ class EnforcerService : Service(), LocationListener {
         started = true
         try { getSystemService(android.media.AudioManager::class.java)?.addOnModeChangedListener(mainExecutor, callListener) }
         catch (e: Exception) { Log.w("NightLock", "can't watch calls", e) }
+        try { getSystemService(android.media.AudioManager::class.java)?.registerAudioPlaybackCallback(playbackCallback, handler) }
+        catch (e: Exception) { Log.w("NightLock", "can't watch alarms", e) }
         startLocation()
         handler.post(loop)
     }
@@ -94,6 +114,7 @@ class EnforcerService : Service(), LocationListener {
         handler.removeCallbacks(loop)
         getSystemService(LocationManager::class.java)?.removeUpdates(this)
         try { getSystemService(android.media.AudioManager::class.java)?.removeOnModeChangedListener(callListener) } catch (_: Exception) {}
+        try { getSystemService(android.media.AudioManager::class.java)?.unregisterAudioPlaybackCallback(playbackCallback) } catch (_: Exception) {}
         super.onDestroy()
     }
 

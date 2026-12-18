@@ -265,6 +265,8 @@ internal fun MainScreen() {
             // Android turns automatic date & time off when a device owner is removed; say so until it's back on.
             else if (!s.owner && s.autoTimeOff) TamperCard(blocking = false)
             if (s.owner) StillOffCard(store, toast = { toast(it) })
+            if (s.protected && !s.owner && !NotificationGuard.enabled(ctx) && !store.notifAccessDismissed)
+                NotificationAccessCard(onDismiss = { store.notifAccessDismissed = true; reload() })
             if (s.pending != null) PendingCard(s) {
                 store.pending = null; store.pendingApplyAt = 0; reload(); toast("Scheduled change cancelled")
             }
@@ -509,6 +511,36 @@ private fun StandardSetup(s: Snap) {
             ctx.startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
         }) { Text("Allow") }
     }
+    CheckStep(6, NotificationGuard.enabled(ctx), "Hide notifications of locked apps",
+        "Optional. During a lock, notifications from apps you can't use are held back until the lock ends, " +
+            "so they can't be read or answered from the notification shade.") {
+        OutlinedButton(onClick = { ctx.openNotificationAccessImpl() }) { Text("Allow notification access") }
+    }
+}
+
+private fun android.content.Context.openNotificationAccessImpl() {
+    val detail = Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS")
+        .putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+            android.content.ComponentName(this, NotificationGuard::class.java).flattenToString())
+    try { startActivity(detail) } catch (_: Exception) {
+        try { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) } catch (_: Exception) {}
+    }
+}
+
+/** Standard mode, already protected, notification access not given: offer it once (it's optional). */
+@Composable
+private fun NotificationAccessCard(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    SectionCard("Hide notifications of locked apps", painter = R.drawable.ic_bedtime) {
+        Text("Optional. With notification access, NightLock holds back notifications from apps you can't use during " +
+            "a lock until it ends, so they can't be read or answered from the notification shade.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { ctx.openNotificationAccessImpl() }) { Text("Allow notification access") }
+            TextButton(onClick = onDismiss) { Text("Not now") }
+        }
+    }
 }
 
 @Composable
@@ -548,7 +580,7 @@ private fun TamperCard(blocking: Boolean = true) {
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(12.dp))
-            FilledTonalButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS)) }) {
+            FilledTonalButton(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) {
                 Text("Open date & time settings")
             }
         }
@@ -1248,7 +1280,7 @@ private fun RemoveCard(s: Snap, store: Store, reload: () -> Unit, toast: (String
                 reload(); toast("Protection removed. You can now uninstall NightLock, switch modes, or add a work profile.")
                 if (Protection.autoTimeOff(ctx)) {
                     Toast.makeText(ctx, "Android turned automatic date & time off. Turn it back on here.", Toast.LENGTH_LONG).show()
-                    try { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS)) } catch (_: Exception) {}
+                    try { ctx.startActivity(Intent(AndroidSettings.ACTION_DATE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
                 }
             }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
         },

@@ -8,8 +8,9 @@ You decide what still works at night:
 - **Allow only these:** everything is locked except a few apps. By default that's just the phone app.
 - **Block these:** the phone works normally, except for the apps you list.
 
-**Calls always work.** Whatever you choose, you can answer calls and make emergency calls during every lock
-(the phone app can't be blocked), and your PIN lock screen stays on.
+**Calls and alarms always work.** Whatever you choose, you can answer calls and make emergency calls during every
+lock (the phone app can't be blocked), a ringing alarm can always be stopped or snoozed (alarm apps can't be blocked,
+and the lock screen shows **Stop alarm** and **Snooze** while one rings), and your PIN lock screen stays on.
 
 Download the APK from [Releases](https://github.com/yogevm15/nightlock/releases).
 
@@ -31,7 +32,7 @@ Download the APK from [Releases](https://github.com/yogevm15/nightlock/releases)
 | Uninstall | Device admin; NightLock's own Settings pages are blocked until removal's cool-down passes | Blocked by Android |
 | Location off at night | Counts as "home" (fails closed) | Can't be turned off |
 | Clock changes | Other apps are blocked while automatic date & time is off | Can't be changed |
-| Blocked apps' notifications | Still shown with a block list (you can read and reply from the shade) | Hidden |
+| Locked apps' notifications | Held back until the lock ends if you give NightLock notification access (optional); otherwise they still show | Hidden |
 | Known bypass | Safe mode, factory reset | None |
 
 To switch modes, use **Remove NightLock** (it waits for the cool-down), then set up the other mode.

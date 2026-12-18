@@ -849,15 +849,174 @@ sc_standard_timezone_mid_lock() {   # Standard, block list (Settings usable): ch
   back_to_maximum
 }
 
+# ---- Removing NightLock through its own UI, like a user would.
+tap_scroll() { # tap_scroll TEXT: scroll the main screen down until TEXT shows, then tap it
+  local i; for i in 1 2 3 4 5 6 7 8 9 10; do tap_text "$1" && return 0; a input swipe 540 1800 540 700 300; sleep 1; done; return 1
+}
+open_main() { a am start -W -f 0x10008000 -n $PKG/.MainActivity >/dev/null; sleep 3; }   # fresh task
+removal_ui() { # removal_ui LABEL: request removal (24 h cool-down), cancel, then remove once the cool-down is over
+  local label=$1
+  hook --es settings "$(settings_json 0 0 | sed 's/"cooldownHours":0/"cooldownHours":24/')" --el deactivateAt 0 --ez tick true >/dev/null
+  open_main
+  check "Request removal button ($label)" tap_scroll "Request removal"
+  sleep 2
+  check "cool-down shown, no Remove now yet ($label)" eval 'tap_scroll "Cancel request" >/dev/null && ! tap_text "Remove now"'
+  # (that tap cancelled the request) -> request again, then let the cool-down pass
+  open_main; tap_scroll "Request removal" >/dev/null; sleep 1
+  check "request saved ($label)" eval 'hook | grep -q "configured=true"'
+  hook --el deactivateAt 1 >/dev/null
+  open_main
+  check "Remove now offered after the cool-down ($label)" tap_scroll "Remove now"
+  check "confirm dialog ($label)" tap_text "Remove"
+  sleep 4
+}
+sc_removal_ui() {
+  removal_ui Maximum
+  check "no longer device owner" eval "! a dpm list-owners | grep -q $PKG"
+  check "home app is the launcher ($(home_app))" home_is_launcher
+  check "not pinned" lock_task_off
+  check "Chrome not suspended" eval '! suspended com.android.chrome'
+  check "Android's date & time page opened for automatic time ($(top_activity))" eval 'top_activity | grep -qi "settings"'
+  a settings put global auto_time 1; a settings put global auto_time_zone 1
+  go_home
+  check "NightLock could now be uninstalled (not protected)" eval "! a dumpsys device_policy | grep -q 'admin=.*$PKG'"
+  # Standard mode removal.
+  to_standard
+  hook --ez configured true >/dev/null
+  removal_ui Standard
+  check "device admin removed (Standard)" eval "! a dumpsys device_policy | grep -q '$PKG/.AdminReceiver'"
+  check "accessibility guard off (Standard)" eval '! a settings get secure enabled_accessibility_services | grep -q GuardService'
+  a settings put global auto_time 1; a settings put global auto_time_zone 1
+  go_home
+  a dpm set-device-owner $PKG/.AdminReceiver >/dev/null; sleep 2
+  hook --ez configured true >/dev/null
+}
+
+# ---- Alarms during a lock: a ringing alarm must always be stoppable.
+CLOCK=com.google.android.deskclock
+alarm_ringing() { a dumpsys audio | grep -q "state:started attr:AudioAttributes: usage=USAGE_ALARM"; }
+alarm_quiet() { ! alarm_ringing; }
+set_alarm_in() { # set_alarm_in MINUTES
+  local t h m; t=$(a date -d "@$(( $(a date +%s) + 60 * $1 ))" +%H:%M); h=$((10#${t%:*})); m=$((10#${t#*:}))
+  a am start -a android.intent.action.SET_ALARM --ei android.intent.extra.alarm.HOUR $h --ei android.intent.extra.alarm.MINUTES $m \
+    --ez android.intent.extra.alarm.SKIP_UI true >/dev/null 2>&1
+}
+clear_alarms() { # dismiss whatever rings or is snoozed, so scenarios don't leak alarms into each other
+  local i; for i in 1 2 3; do a am start -a android.intent.action.DISMISS_ALARM --es android.intent.extra.alarm.SEARCH_MODE android.next >/dev/null 2>&1; sleep 2; done
+  a am force-stop $CLOCK
+}
+top_is_alarm() { top_activity | grep -q "$CLOCK/.*AlarmActivity"; }
+alarm_stoppable() { top_is_alarm || { top_is_lock && tap_text "Stop alarm" >/dev/null 2>&1 && return 0; }; return 1; }
+stop_alarm() { # with whatever is in front: the clock's alarm screen (swipe) or NightLock's lock screen (Stop alarm)
+  if top_is_alarm; then a input swipe 540 1920 1000 1920 400; else tap_text "Stop alarm"; fi; sleep 4
+}
+awake() { a dumpsys power | grep -q "mWakefulness=Awake"; }
+alarm_case() { # alarm_case LABEL SCREEN(on|off) [start_night args...]
+  local label=$1 screen=$2; shift 2
+  local LOCK_MIN=6
+  unlock_screen; go_home
+  set_alarm_in 2
+  start_night "$@"
+  check "locks ($label)" wait_for 90 is_locked
+  [ "$screen" = off ] && { a input keyevent KEYCODE_SLEEP; sleep 2; }
+  check "alarm rings ($label)" wait_for 170 alarm_ringing
+  sleep 6
+  check "screen is on for the alarm ($label)" awake
+  shot "$label"
+}
+sc_alarm_during_lock() {
+  # Maximum, allow list, screen off: the clock's own alarm screen shows; swipe to stop; back to the lock.
+  alarm_case "Maximum, screen off" off
+  check "a Stop control is on screen ($(top_activity))" eval 'top_is_alarm || top_is_lock'
+  stop_alarm
+  check "stopping it works" wait_for 10 alarm_quiet
+  check "back on the lock screen ($(top_activity))" wait_for 10 top_is_lock
+  check "still pinned" lock_task_on
+  check "status bar disabled again" status_bar_disabled
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+  # Screen on: NightLock's own Stop alarm button.
+  alarm_case "Maximum, screen on" on
+  check "lock screen offers Stop alarm" wait_for 10 tap_text "Stop alarm"
+  check "Stop alarm stops it" wait_for 10 alarm_quiet
+  check "back on the lock screen ($(top_activity))" wait_for 10 top_is_lock
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+}
+sc_alarm_snooze() {
+  alarm_case "Maximum, snooze" on
+  check "lock screen offers Snooze" wait_for 10 tap_text "Snooze"
+  check "Snooze silences it" wait_for 10 alarm_quiet
+  check "the alarm is snoozed, not gone" eval 'a dumpsys notification | grep -q "Snoozed Alarms"'
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+}
+sc_block_list_alarm() {
+  # The clock app on the block list: never suspended, its alarm screen shows.
+  alarm_case "Maximum, clock on the block list" off true '["@dialer"]' "[\"$CLOCK\",\"com.android.chrome\"]"
+  check "clock app not suspended" eval "! suspended $CLOCK"
+  check "Chrome suspended" suspended com.android.chrome
+  check "the clock's alarm screen is in front ($(top_activity))" wait_for 10 top_is_alarm
+  a input swipe 540 1920 1000 1920 400; sleep 4
+  check "swiping Stop stops it" wait_for 10 alarm_quiet
+  wait_night_over
+  assert_fully_usable
+  clear_alarms
+}
+sc_standard_alarm() {
+  to_standard
+  alarm_case "Standard, screen off" off
+  sleep 5
+  check "a Stop control is on screen ($(top_activity))" eval 'top_is_alarm || top_is_lock'
+  stop_alarm
+  check "stopping it works" wait_for 10 alarm_quiet
+  a monkey -p $CLOCK -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 4
+  check "with no alarm ringing, the clock app is blocked again ($(top_activity))" wait_for 10 top_is_lock
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  clear_alarms
+  back_to_maximum
+}
+
+# ---- Standard mode, optional notification access: locked apps' notifications are held back until the lock ends.
+pip_notify() { a am start -n $PIPAPP/.Main --ez notify true >/dev/null 2>&1; sleep 3; }
+pip_notification_shown() { a cmd notification list 2>/dev/null | grep -q "$PIPAPP"; }
+pip_notification_hidden() { ! pip_notification_shown; }
+sc_standard_notifications() {
+  need_pipapp || return; local LOCK_MIN=4
+  to_standard
+  a cmd notification allow_listener $PKG/.NotificationGuard >/dev/null 2>&1
+  a pm grant $PIPAPP android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+  a cmd notification cancel_all $PIPAPP >/dev/null 2>&1 || a am force-stop $PIPAPP
+  pip_notify; go_home
+  check "a blocked app's notification shows during the day" wait_for 10 pip_notification_shown
+  start_night true '["@dialer"]' "[\"$PIPAPP\"]"
+  check "locks (Standard, block list)" wait_for 90 is_locked
+  check "its notification is held back when the lock starts" wait_for 15 pip_notification_hidden
+  pip_notify; go_home
+  check "a new one during the lock is held back too" wait_for 15 pip_notification_hidden
+  shot notifications
+  wait_night_over
+  check "lock flag cleared" wait_for 60 is_unlocked
+  check "they come back after the lock" wait_for 60 pip_notification_shown
+  a cmd notification disallow_listener $PKG/.NotificationGuard >/dev/null 2>&1
+  a am force-stop $PIPAPP; go_home
+  back_to_maximum
+}
+
 # `source e2e/run.sh` just loads the helpers (for poking around by hand).
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
-ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock"
+ALL="allow_list screen_off_at_end leave_home away_all_night block_list reboot_during_lock reboot_after_end switch_block_to_allow_next_night allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location standard incoming_call_screen_off standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey return_to_call baseline_maximum standard_settings_guard pip standard_pip standard_split block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock removal_ui alarm_during_lock alarm_snooze block_list_alarm standard_alarm standard_notifications"
 NEW2="standard_incoming_call standard_block_list standard_location_off standard_reboot_during_lock block_list_reboot pending_during_lock monkey"
 NEW="allowed_app_at_end incoming_call incoming_call_no_phone_app incoming_call_block_list incoming_call_screen_off standard_incoming_call update_mid_lock killed_mid_lock second_place no_unlock_on_leave doze stricter_mid_lock mock_location"
 SCENARIOS=${*:-$ALL}
 [ "$SCENARIOS" = new ] && SCENARIOS=$NEW
 [ "$SCENARIOS" = new2 ] && SCENARIOS=$NEW2
+[ "$SCENARIOS" = new5 ] && SCENARIOS="alarm_during_lock alarm_snooze block_list_alarm standard_alarm removal_ui"
 [ "$SCENARIOS" = new4 ] && SCENARIOS="block_list_leave_home block_list_second_place block_list_no_unlock_on_leave standard_leave_home timezone_mid_lock standard_timezone_mid_lock"
 [ "$SCENARIOS" = new3 ] && SCENARIOS="pip standard_pip standard_split"
 

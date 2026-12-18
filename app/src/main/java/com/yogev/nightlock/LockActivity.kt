@@ -53,6 +53,7 @@ class LockActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!Enforcer.isLocked(this)) { openRealLauncher(); release(); return }
+        wakeForAlarm(intent)
         enableEdgeToEdge()
         setContent {
             NightLockTheme(dark = true) {
@@ -65,6 +66,17 @@ class LockActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        wakeForAlarm(intent)
+    }
+
+    /** A ringing alarm turns the screen on, so its Stop / Snooze buttons are right there. Only while it rings. */
+    private fun wakeForAlarm(i: Intent?) {
+        setTurnScreenOn(i?.getBooleanExtra(EXTRA_ALARM, false) == true && Policy.alarmRinging(this))
     }
 
     override fun onResume() {
@@ -96,6 +108,10 @@ class LockActivity : ComponentActivity() {
         Policy.releaseLock(this)
         finish()
     }
+
+    companion object {
+        const val EXTRA_ALARM = "alarm"
+    }
 }
 
 @Composable
@@ -104,6 +120,19 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit, onHome:
     val store = remember { Store(ctx) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var inCall by remember { mutableStateOf(Policy.inCall(ctx)) }
+    var alarm by remember { mutableStateOf(Policy.alarmRinging(ctx)) }
+    // An alarm can start or stop at any moment: follow audio playback instead of polling.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val am = ctx.getSystemService(android.media.AudioManager::class.java)
+        val cb = object : android.media.AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>) {
+                alarm = configs.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM }
+                if (!alarm) (ctx as? android.app.Activity)?.setTurnScreenOn(false)
+            }
+        }
+        try { am?.registerAudioPlaybackCallback(cb, android.os.Handler(android.os.Looper.getMainLooper())) } catch (_: Exception) {}
+        onDispose { try { am?.unregisterAudioPlaybackCallback(cb) } catch (_: Exception) {} }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
@@ -194,6 +223,16 @@ internal fun LockScreen(onEmergency: () -> Unit, onUnlocked: () -> Unit, onHome:
                     }
                 }
                 Spacer(Modifier.height(24.dp))
+            }
+            if (alarm) {
+                // A ringing alarm can always be stopped (the clock app's own screen may not be able to show).
+                Text("Alarm ringing", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Button(onClick = { Policy.alarmAction(ctx, snooze = false) }) { Text("Stop alarm") }
+                    androidx.compose.material3.OutlinedButton(onClick = { Policy.alarmAction(ctx, snooze = true) }) { Text("Snooze") }
+                }
+                Spacer(Modifier.height(12.dp))
             }
             if (inCall) {
                 androidx.compose.material3.Button(onClick = { Policy.showCallScreen(ctx) }) {

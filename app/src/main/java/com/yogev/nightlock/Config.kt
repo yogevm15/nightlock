@@ -108,6 +108,11 @@ class Store(context: Context) {
         get() = prefs.getStringSet("unsuspendable", emptySet())!!.toSet()
         set(v) = prefs.edit().putStringSet("unsuspendable", v).apply()
 
+    /** Standard mode: the user said "Not now" to hiding locked apps' notifications. */
+    var notifAccessDismissed: Boolean
+        get() = prefs.getBoolean("notifAccessDismissed", false)
+        set(v) = prefs.edit().putBoolean("notifAccessDismissed", v).apply()
+
     /** "userId:package" of apps removed during setup to clear hidden accounts; restored afterwards. */
     var tempRemoved: Set<String>
         get() = prefs.getStringSet("tempRemoved", emptySet())!!.toSet()

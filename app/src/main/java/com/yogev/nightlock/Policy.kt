@@ -87,17 +87,22 @@ object Policy {
         }
         // Allow list: our app + the excluded apps the user chose, pinned with lock-task mode.
         unsuspendAll(ctx)
-        // Calls always work: the phone app (and the in-call / emergency dialer screens) may always run pinned.
-        val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings) + callPackages(ctx)
+        // Calls and alarms always work: the phone app (and the in-call / emergency dialer screens) and the alarm
+        // app may always run pinned.
+        val pkgs = listOf(ctx.packageName) + allowedPackages(ctx, Store(ctx).settings) + alwaysAllowed(ctx)
         safe("lockTaskPackages") { dpm.setLockTaskPackages(a, pkgs.distinct().toTypedArray()) }
         // HOME goes back to the lock screen (it is the launcher during a lock). No recents,
         // notifications or power menu. SYSTEM_INFO keeps the clock and battery. KEYGUARD keeps the phone's
         // own PIN lock screen: without it Android turns the PIN off for as long as the lock lasts.
         safe("lockTaskFeatures") {
+            // While an alarm rings, its notification (with Stop / Snooze) must be reachable: Android shows a
+            // ringing alarm as a heads-up notification when the screen is on, which lock-task mode hides.
+            val ringing = alarmRinging(ctx)
             dpm.setLockTaskFeatures(a, DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or
-                DevicePolicyManager.LOCK_TASK_FEATURE_HOME or DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD)
+                DevicePolicyManager.LOCK_TASK_FEATURE_HOME or DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD or
+                (if (ringing) DevicePolicyManager.LOCK_TASK_FEATURE_NOTIFICATIONS else 0))
+            safe("statusBar") { dpm.setStatusBarDisabled(a, !ringing) }
         }
-        safe("statusBar") { dpm.setStatusBarDisabled(a, true) }
 
         // Make the lock screen the launcher, so it's what comes up after a reboot or HOME press.
         safe("home") {
@@ -117,9 +122,9 @@ object Policy {
         s.allowedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
             .filter { it != ctx.packageName }.distinct()
 
-    /** Never includes the phone app: calls must always work. */
+    /** Never includes the phone or alarm app: calls and alarms must always work. */
     fun blockedPackages(ctx: Context, s: Settings): List<String> {
-        val calls = callPackages(ctx)
+        val calls = alwaysAllowed(ctx)
         return s.blockedApps.mapNotNull { if (it == Settings.DIALER) dialerPackage(ctx) else it }
             .filter { it != ctx.packageName && it !in calls }.distinct()
     }
@@ -136,6 +141,46 @@ object Policy {
     }
 
     /** Ringing or in a call (no permission needed). */
+    /**
+     * Alarm apps (the clock app, Alarmy, Sleep as Android...): apps that handle Android's "set an alarm" or "show
+     * alarms" requests. A ringing alarm must always be stoppable, so they're never suspended and may run pinned.
+     */
+    fun alarmPackages(ctx: Context): List<String> {
+        val pm = ctx.packageManager
+        return listOf(android.provider.AlarmClock.ACTION_SHOW_ALARMS, android.provider.AlarmClock.ACTION_SET_ALARM)
+            .flatMap { action ->
+                try { pm.queryIntentActivities(Intent(action), 0).map { it.activityInfo.packageName } }
+                catch (_: Exception) { emptyList() }
+            }
+            .filter { it != ctx.packageName && it != "android" }
+            .distinct()
+    }
+
+    /** Never blocked, never hidden: calls and alarms. */
+    fun alwaysAllowed(ctx: Context): List<String> = (callPackages(ctx) + alarmPackages(ctx)).distinct()
+
+    /** Stop (dismiss) or snooze the ringing alarm through the clock app, then come back to the lock screen. */
+    fun alarmAction(ctx: Context, snooze: Boolean) {
+        val i = if (snooze) Intent(android.provider.AlarmClock.ACTION_SNOOZE_ALARM)
+                else Intent(android.provider.AlarmClock.ACTION_DISMISS_ALARM)
+                    // "The next alarm": the ringing one. Without it the clock app asks which alarm to dismiss.
+                    .putExtra(android.provider.AlarmClock.EXTRA_ALARM_SEARCH_MODE, android.provider.AlarmClock.ALARM_SEARCH_MODE_NEXT)
+        try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { Log.w("NightLock", "alarm action", e) }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (Enforcer.isLocked(ctx)) try {
+                ctx.startActivity(Intent(ctx, LockActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            } catch (_: Exception) {}
+        }, 1500)
+    }
+
+    /** An alarm is sounding right now (any app). */
+    fun alarmRinging(ctx: Context): Boolean = try {
+        ctx.getSystemService(android.media.AudioManager::class.java)?.activePlaybackConfigurations?.any {
+            it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM
+        } == true
+    } catch (_: Exception) { false }
+
     fun inCall(ctx: Context): Boolean {
         val mode = ctx.getSystemService(android.media.AudioManager::class.java)?.mode ?: return false
         return mode == android.media.AudioManager.MODE_RINGTONE || mode == android.media.AudioManager.MODE_IN_CALL ||

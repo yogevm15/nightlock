@@ -74,7 +74,16 @@ class GuardService : AccessibilityService() {
 
         val locked = Enforcer.isLocked(this)
         if (locked) {
-            if (!allowedDuringLock(pkg)) { toLockScreen(); return }
+            if (!allowedDuringLock(pkg)) {
+                if (pkg in Policy.alarmPackages(this)) {
+                    // An alarm's screen can show a moment before its sound starts: give it a second to ring.
+                    handler.postDelayed({
+                        if (foreground == pkg && Enforcer.isLocked(this) && !allowedDuringLock(pkg)) toLockScreen()
+                    }, 1500)
+                    return
+                }
+                toLockScreen(); return
+            }
             // Allow list: everything else (Settings included) is already blocked.
             if (!Store(this).settings.blockMode) return
         }
@@ -107,6 +116,8 @@ class GuardService : AccessibilityService() {
             val root = w.root ?: continue
             val pkg = root.packageName?.toString() ?: continue
             if (allowedDuringLock(pkg)) continue
+            // An alarm app gets a moment to start ringing (see onWindow); its alarm screen shows over the PIN screen.
+            if (pkg in Policy.alarmPackages(this)) continue
             if (BuildConfig.DEBUG) android.util.Log.d("NightLockGuard", "blocked window $pkg pip=${w.isInPictureInPictureMode} active=${w.isActive}")
             if (w.isInPictureInPictureMode) {
                 if (!root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) blockedPane = true
@@ -122,6 +133,8 @@ class GuardService : AccessibilityService() {
     fun allowedDuringLock(pkg: String): Boolean {
         if (pkg == packageName) return true
         if (pkg in Policy.callPackages(this)) return true // calls always work
+        // A ringing alarm can always be stopped.
+        if (pkg in Policy.alarmPackages(this) && Policy.alarmRinging(this)) return true
         val s = Store(this).settings
         return if (s.blockMode) pkg !in Policy.blockedPackages(this, s) else pkg in Policy.allowedPackages(this, s)
     }

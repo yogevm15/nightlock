@@ -122,6 +122,8 @@ object Enforcer {
                 else if (fg != null && !guard.allowedDuringLock(fg)) guard.toLockScreen()
                 // Blocked apps can also be visible without being in front (picture-in-picture, split screen).
                 guard?.requestSweep()
+                // And their notifications, if NightLock may manage them (optional).
+                NotificationGuard.instance?.sweep()
             }
         } else {
             if (st.lockedUntil != 0L) { st.lockedUntil = 0; Log.i(TAG, "lock over") }
